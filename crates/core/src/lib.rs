@@ -1,0 +1,18 @@
+//! UI-free application logic for Eco.
+//!
+//! The UI consumes this crate through the session state machine
+//! ([`session::Session`]) and the events it produces. Nothing here touches
+//! audio hardware, windows or the operating system directly.
+
+pub mod error;
+pub mod mode;
+pub mod paths;
+pub mod session;
+
+pub use error::UserError;
+pub use mode::Mode;
+pub use paths::AppPaths;
+pub use session::{DictationState, Effect, Input, Notice, Session};
+
+/// Application identifier used for data directories, the IPC socket and logs.
+pub const APP_NAME: &str = "eco";

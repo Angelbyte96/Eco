@@ -1,0 +1,28 @@
+[package]
+name = "eco-capture"
+description = "Audio capture behind the AudioSource trait (microphone via cpal) and lossless WAV recording."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eco-dsp.workspace = true
+cpal.workspace = true
+hound.workspace = true
+flume.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[features]
+default = ["pipewire"]
+# Native PipeWire host (follows the default source, reports device loss).
+# Without it cpal uses ALSA, which on Ubuntu still reaches PipeWire through pipewire-alsa.
+pipewire = ["cpal/pipewire"]
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
