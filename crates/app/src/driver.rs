@@ -341,7 +341,7 @@ impl Driver {
             }
         };
         for item in items {
-            if !audio_path_inside_recordings(&canonical_root, &item.audio_path) {
+            if !audio_path_inside_recordings(&self.paths.recordings_dir, &canonical_root, &item.audio_path) {
                 warn!(
                     id = item.id,
                     path = %item.audio_path.display(),
@@ -1167,21 +1167,27 @@ fn local_date(created_at: &str) -> Option<LocalDate> {
     })
 }
 
-/// S7/R1-001: a history path may only be cleaned when it lives inside the
-/// canonical recordings folder. The final component is never followed: a
-/// symlink there is rejected, even when it dangles outside. The parent
-/// directory must exist and resolve inside the folder; a missing final
-/// component is allowed because `NotFound` counts as already deleted (S9).
-fn audio_path_inside_recordings(canonical_root: &Path, path: &Path) -> bool {
+/// S7/R1-001: a history path may only be cleaned when it sits directly in the
+/// recordings folder, both as stored and once its folder is resolved. The
+/// final component is never followed: a symlink there is rejected, even when
+/// it dangles outside. A missing final component is allowed because
+/// `NotFound` counts as already deleted (S9).
+fn audio_path_inside_recordings(root: &Path, canonical_root: &Path, path: &Path) -> bool {
     if path
         .components()
         .any(|component| component == Component::ParentDir)
     {
         return false;
     }
+    // Recordings are written directly into the folder: the stored path's own
+    // folder must be exactly `root`, so no outside path or symlinked
+    // subfolder can be redirected between this check and the deletion.
     let Some(parent) = path.parent() else {
         return false;
     };
+    if parent != root {
+        return false;
+    }
     let canonical_parent = match parent.canonicalize() {
         Ok(canonical) => canonical,
         Err(err) => {
@@ -1193,7 +1199,7 @@ fn audio_path_inside_recordings(canonical_root: &Path, path: &Path) -> bool {
             return false;
         }
     };
-    if !canonical_parent.starts_with(canonical_root) {
+    if canonical_parent != canonical_root {
         return false;
     }
     match std::fs::symlink_metadata(path) {
@@ -1907,6 +1913,49 @@ mod tests {
             _ => None,
         });
         assert_eq!(usage, Some(2048));
+        h.finish();
+    }
+
+    /// Review R1-001 (6116fa8): a stored path outside recordings/ whose folder
+    /// is a symlink into recordings/ must be rejected, and so must a path in a
+    /// subfolder: only files directly inside recordings/ are ever deleted.
+    #[cfg(unix)]
+    #[test]
+    fn only_files_stored_directly_in_recordings_are_planned() {
+        use std::os::unix::fs::symlink;
+
+        let mut h = Harness::new("raw-path-safety");
+        let recordings = h.driver.paths.recordings_dir.clone();
+        let direct = recordings.join("directo.wav");
+        std::fs::write(&direct, b"wav").expect("audio directo");
+        let bridge = h.dir.join("puente");
+        symlink(&recordings, &bridge).expect("enlace hacia recordings");
+        let through_bridge = bridge.join("directo.wav");
+        let subdir = recordings.join("sub");
+        std::fs::create_dir(&subdir).expect("subcarpeta");
+        let nested = subdir.join("anidado.wav");
+        std::fs::write(&nested, b"wav").expect("audio anidado");
+
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        for (index, path) in [direct.clone(), through_bridge, nested].into_iter().enumerate() {
+            history
+                .insert(&NewEntry {
+                    created_at: format!("2026-12-{:02}T10:00:00-03:00", index + 1),
+                    duration: Duration::ZERO,
+                    audio_path: path,
+                    text: "texto".into(),
+                })
+                .expect("insertar en el historial");
+        }
+        h.driver.history = Some(history);
+
+        let planned: Vec<PathBuf> = h
+            .driver
+            .audio_entries()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(planned, vec![direct]);
         h.finish();
     }
 
