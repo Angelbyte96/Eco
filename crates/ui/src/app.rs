@@ -42,6 +42,9 @@ pub struct UiChannels {
 /// Returns an error when the window cannot be opened: the application quits
 /// instead of lingering without a window while the caller still owns the IPC
 /// socket and the driver.
+/// Height reserved for the timer and level meter or the progress bar.
+const ACTIVITY_HEIGHT: f32 = 44.;
+
 pub fn run(channels: UiChannels) -> anyhow::Result<()> {
     let open_failure: Arc<Mutex<Option<String>>> = Arc::default();
     let failure_slot = Arc::clone(&open_failure);
@@ -53,7 +56,9 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(640.), px(540.)), cx);
+        // Tall enough for every settings row without scrolling (the body still
+        // scrolls if the microphone list wraps or the window is made smaller).
+        let bounds = Bounds::centered(None, size(px(680.), px(760.)), cx);
         let load_commands = channels.commands.clone();
         let opening = cx.open_window(
             WindowOptions {
@@ -371,8 +376,16 @@ impl Render for DictationView {
             );
         }
 
+        // Fixed-height slot for the timer and level meter or the progress bar,
+        // so starting or stopping a recording never moves the panels below.
+        let mut activity = div()
+            .flex_none()
+            .h(px(ACTIVITY_HEIGHT))
+            .flex()
+            .flex_col()
+            .justify_center();
         if let Some(timer) = &view.timer {
-            root = root.child(
+            activity = activity.child(
                 div()
                     .flex()
                     .flex_row()
@@ -386,25 +399,32 @@ impl Render for DictationView {
                     )
                     .child(self.level_meter(view.level.unwrap_or(0.0))),
             );
+        } else if let Some(progress) = view.progress {
+            activity = activity.child(self.progress_bar(progress, rgb(0x8ab4f8)));
         }
+        root = root.child(activity).child(self.actions(&view, cx));
 
-        if let Some(progress) = view.progress {
-            root = root.child(self.progress_bar(progress, rgb(0x8ab4f8)));
-        }
-
-        root = root.child(self.actions(&view, cx));
-
+        // Settings, history and transcript share the rest of the window and
+        // scroll when they do not fit.
+        let mut body = div()
+            .id("eco-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3();
         if self.state.settings_open {
-            root = root.child(self.settings_panel(cx));
+            body = body.child(div().flex_none().child(self.settings_panel(cx)));
         }
         if self.state.history_open {
-            root = root.child(self.history_panel(cx));
+            body = body.child(div().flex_none().child(self.history_panel(cx)));
         }
         if view.transcript_visible {
-            root = root.child(self.transcript_panel(cx));
+            body = body.child(div().flex_none().child(self.transcript_panel(cx)));
         }
 
-        root
+        root.child(body)
     }
 }
 
