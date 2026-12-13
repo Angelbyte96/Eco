@@ -226,6 +226,9 @@ impl Driver {
                 self.update_settings(|settings| settings.acceleration = acceleration);
                 self.reload_model = true;
             }
+            DriverCommand::SetLanguage(language) => {
+                self.update_settings(|settings| settings.language = language);
+            }
             DriverCommand::SaveHistoryText { id, text } => self.save_history_text(id, &text),
             DriverCommand::LoadHistory => self.send_history(),
             DriverCommand::LoadDevices => self.send_devices(),
@@ -570,9 +573,10 @@ impl Driver {
         };
         let model = Arc::clone(&self.model);
         let workers = self.workers.clone();
+        let language = self.settings.language.whisper_code();
         let spawned = thread::Builder::new()
             .name("eco-transcribe".into())
-            .spawn(move || transcribe_worker(wav, model, workers));
+            .spawn(move || transcribe_worker(wav, language, model, workers));
         if let Err(err) = spawned {
             self.apply(Input::Failed {
                 error: UserError::Transcription(err.to_string()),
@@ -866,6 +870,7 @@ fn download_worker(models_dir: PathBuf, workers: Sender<Worker>) {
 /// Transcribes one recording on a worker thread, then returns the model to the slot.
 fn transcribe_worker(
     wav: PathBuf,
+    language: Option<&'static str>,
     model: Arc<Mutex<Option<Transcriber>>>,
     workers: Sender<Worker>,
 ) {
@@ -887,7 +892,7 @@ fn transcribe_worker(
         return;
     };
     let progress_workers = workers.clone();
-    let result = transcriber.transcribe(&samples, &CancelToken::default(), move |progress| {
+    let result = transcriber.transcribe(&samples, language, &CancelToken::default(), move |progress| {
         let percent = match progress {
             Progress::DetectingSpeech => 0,
             Progress::Transcribing(percent) => percent,

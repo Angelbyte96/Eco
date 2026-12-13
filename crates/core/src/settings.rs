@@ -34,6 +34,42 @@ impl Acceleration {
     }
 }
 
+/// Dictation language handed to Whisper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    /// Whisper is forced to Spanish.
+    #[default]
+    Spanish,
+    /// Whisper is forced to English.
+    English,
+    /// Whisper detects the language of every chunk; needed for mixed dictations.
+    Automatic,
+}
+
+impl Language {
+    /// Every choice, in the order the settings panel shows them.
+    pub const ALL: [Self; 3] = [Self::Spanish, Self::English, Self::Automatic];
+
+    /// Spanish label for the settings panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spanish => "Español",
+            Self::English => "Inglés",
+            Self::Automatic => "Automático",
+        }
+    }
+
+    /// Whisper language code, or `None` to let Whisper detect it.
+    pub fn whisper_code(self) -> Option<&'static str> {
+        match self {
+            Self::Spanish => Some("es"),
+            Self::English => Some("en"),
+            Self::Automatic => None,
+        }
+    }
+}
+
 /// Which backend to try, and what to tell the user if the GPU is unavailable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendPlan {
@@ -101,6 +137,8 @@ pub struct Settings {
     pub microphone: Option<String>,
     /// S20: Whisper backend.
     pub acceleration: Acceleration,
+    /// Dictation language. Spanish by default.
+    pub language: Language,
 }
 
 /// Result of reading the settings file.
@@ -223,6 +261,7 @@ mod tests {
             auto_copy: true,
             microphone: Some("pipewire:mic-usb".into()),
             acceleration: Acceleration::Gpu,
+            language: Language::English,
         };
         settings.save(&path).expect("guardar ajustes");
         let loaded = Settings::load(&path);
@@ -260,6 +299,36 @@ mod tests {
         assert_eq!(loaded.settings.microphone, None);
         assert_eq!(loaded.settings.acceleration, Acceleration::Automatic);
         assert!(loaded.notice.is_none());
+    }
+
+    #[test]
+    fn language_defaults_to_spanish() {
+        assert_eq!(Settings::default().language, Language::Spanish);
+    }
+
+    #[test]
+    fn language_labels_codes_and_order() {
+        assert_eq!(Language::ALL.map(Language::label), ["Español", "Inglés", "Automático"]);
+        assert_eq!(Language::Spanish.whisper_code(), Some("es"));
+        assert_eq!(Language::English.whisper_code(), Some("en"));
+        assert_eq!(Language::Automatic.whisper_code(), None);
+    }
+
+    #[test]
+    fn language_round_trips_and_old_files_keep_spanish() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        let settings = Settings {
+            language: Language::Automatic,
+            ..Settings::default()
+        };
+        settings.save(&path).expect("guardar ajustes");
+        let json = std::fs::read_to_string(&path).expect("leer json");
+        assert!(json.contains("\"language\": \"automatic\""));
+        assert_eq!(Settings::load(&path).settings.language, Language::Automatic);
+
+        std::fs::write(&path, "{\"auto_copy\": true}").expect("escribir ajustes viejos");
+        assert_eq!(Settings::load(&path).settings.language, Language::Spanish);
     }
 
     #[test]

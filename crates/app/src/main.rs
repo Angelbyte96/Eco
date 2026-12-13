@@ -163,7 +163,7 @@ fn transcribe(wav: &Path) -> Result<()> {
     ctrlc::set_handler(move || cancel_on_ctrlc.cancel())
         .context("no se pudo instalar el manejador de Ctrl+C")?;
 
-    let transcript = transcriber.transcribe(&samples, &cancel, |p| {
+    let transcript = transcriber.transcribe(&samples, Some("es"), &cancel, |p| {
         match p {
             Progress::DetectingSpeech => eprint!("\r  Detectando voz…"),
             Progress::Transcribing(pct) => eprint!("\r  Transcribiendo… {pct:3}%   "),

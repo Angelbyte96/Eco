@@ -246,6 +246,7 @@ impl DictationView {
             SettingsValue::AutoCopy(enabled) => DriverCommand::SetAutoCopy(enabled),
             SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
             SettingsValue::Acceleration(acceleration) => DriverCommand::SetAcceleration(acceleration),
+            SettingsValue::Language(language) => DriverCommand::SetLanguage(language),
         };
         info!(?command, "cambio de ajustes");
         let _ = self.commands.send(command);

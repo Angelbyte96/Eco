@@ -18,7 +18,7 @@ pub use error::UserError;
 pub use mode::Mode;
 pub use paths::AppPaths;
 pub use session::{DictationState, Effect, Input, Notice, Session};
-pub use settings::{Acceleration, BackendChoice, BackendPlan, LoadedSettings, Settings, SettingsError, plan_backends};
+pub use settings::{Acceleration, BackendChoice, BackendPlan, Language, LoadedSettings, Settings, SettingsError, plan_backends};
 
 /// Application identifier used for data directories, the IPC socket and logs.
 pub const APP_NAME: &str = "eco";

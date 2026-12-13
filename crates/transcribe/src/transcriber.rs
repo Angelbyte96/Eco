@@ -1,4 +1,4 @@
-//! Whisper wrapper: Spanish, fixed language, VAD-filtered input.
+//! Whisper wrapper: chosen or auto-detected language, VAD-filtered input.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -15,9 +15,6 @@ use crate::vad::{
     FilterConfig, SileroVad, extract_speech, extracted_len, group_spans, seconds_to_samples, speech_spans,
 };
 
-/// Language Whisper is forced to use.
-pub const LANGUAGE: &str = "es";
-
 /// Longest audio handed to a single Whisper call, in seconds.
 ///
 /// Whisper works in 30 s windows and, inside one call, feeds the text of the
@@ -28,8 +25,16 @@ pub const LANGUAGE: &str = "es";
 /// state, which also bounds the cost of one call.
 pub const CHUNK_SECONDS: f32 = 25.0;
 
-/// Biases Whisper towards Spanish punctuation and capitalization.
-const INITIAL_PROMPT: &str = "Hola, ¿cómo estás? Esto es un dictado en español, con puntuación correcta.";
+/// Prompt that biases Whisper towards correct punctuation and capitalization
+/// in the chosen language. Every prompt names "Eco" so the app's name is not
+/// written as "Echo".
+fn initial_prompt(language: Option<&str>) -> &'static str {
+    match language {
+        Some("es") => "Hola, ¿cómo estás? Esto es un dictado en Eco, en español, con puntuación correcta.",
+        Some("en") => "Hello, how are you? This is a dictation in Eco, in English, with correct punctuation.",
+        _ => "Eco: dictado, dictation.",
+    }
+}
 
 /// Where the transcription currently is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,10 +124,12 @@ impl Transcriber {
         })
     }
 
-    /// Transcribes 16 kHz mono audio.
+    /// Transcribes 16 kHz mono audio. `language` is a Whisper code such as
+    /// `"es"`, or `None` to detect the language of every chunk.
     pub fn transcribe(
         &mut self,
         samples: &[f32],
+        language: Option<&str>,
         cancel: &CancelToken,
         mut on_progress: impl FnMut(Progress) + Send + 'static,
     ) -> Result<Transcript, TranscribeError> {
@@ -171,7 +178,7 @@ impl Transcriber {
                 .whisper
                 .create_state()
                 .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
-            let params = self.chunk_params(index, &reporter);
+            let params = self.chunk_params(index, language, &reporter);
             state
                 .full(params, &chunk_audio)
                 .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
@@ -202,14 +209,15 @@ impl Transcriber {
     /// whisper.cpp read garbage and stopped at random with "failed to encode"
     /// (error -6). Cancellation is checked between chunks instead, and
     /// [`CHUNK_SECONDS`] bounds how long one chunk can take.
-    fn chunk_params(&self, index: usize, reporter: &Reporter) -> FullParams<'_, '_> {
+    fn chunk_params<'a>(&self, index: usize, language: Option<&'a str>, reporter: &Reporter) -> FullParams<'a, '_> {
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
             beam_size: 5,
             patience: -1.0,
         });
-        params.set_language(Some(LANGUAGE));
+        // `None` makes whisper.cpp detect the language ("auto").
+        params.set_language(Some(language.unwrap_or("auto")));
         params.set_n_threads(self.n_threads);
-        params.set_initial_prompt(INITIAL_PROMPT);
+        params.set_initial_prompt(initial_prompt(language));
         params.set_suppress_nst(true);
         params.set_print_progress(false);
         params.set_print_realtime(false);
@@ -286,6 +294,19 @@ mod tests {
         assert_eq!(overall_percent(0, 120, 2), 50);
         assert_eq!(overall_percent(0, 50, 0), 50);
         assert_eq!(overall_percent(9, 100, 2), 100);
+    }
+
+    #[test]
+    fn initial_prompt_matches_the_language_and_names_eco() {
+        let spanish = initial_prompt(Some("es"));
+        assert!(spanish.contains("español"));
+        let english = initial_prompt(Some("en"));
+        assert!(english.contains("English"));
+        let automatic = initial_prompt(None);
+        for prompt in [spanish, english, automatic] {
+            assert!(prompt.contains("Eco"), "{prompt}");
+        }
+        assert_ne!(spanish, english);
     }
 
     #[test]
