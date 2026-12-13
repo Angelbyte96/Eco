@@ -8,18 +8,24 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use eco_capture::{DeviceChoice, MicSource, Recorder, RecorderEvent};
 use eco_core::AppPaths;
-use eco_transcribe::models::{self, DownloadProgress, REQUIRED_MODELS, SILERO_VAD, WHISPER_LARGE_V3_TURBO};
+use eco_transcribe::models::{
+    self, DownloadProgress, REQUIRED_MODELS, SILERO_VAD, WHISPER_LARGE_V3_TURBO,
+};
 use eco_transcribe::{Backend, CancelToken, Progress, Transcriber, audio};
 use tracing_subscriber::EnvFilter;
 
-mod serve;
-mod toggle;
+use eco_app::{serve, toggle, ui};
 
 #[derive(Parser)]
-#[command(name = "eco", version, about = "Dictado y transcripción local en español")]
+#[command(
+    name = "eco",
+    version,
+    about = "Dictado y transcripción local en español"
+)]
 struct Cli {
+    /// Sin subcomando abre la ventana de dictado (igual que `eco ui`).
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -45,9 +51,11 @@ enum Command {
         #[command(subcommand)]
         action: ModelsAction,
     },
-    /// Ejecuta la instancia sin interfaz que escucha por IPC (uso interno).
+    /// Abre la ventana de dictado (por defecto si no se indica nada).
+    Ui,
+    /// Ejecuta la instancia sin interfaz que escucha por IPC (alternativa headless).
     Serve,
-    /// Inicia o detiene un dictado en la instancia en ejecución (la arranca si hace falta).
+    /// Inicia o detiene un dictado; abre la ventana si no hay ninguna instancia.
     ToggleDictado,
 }
 
@@ -63,7 +71,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // `serve` is long-lived and writes to a log file: show its state changes by default.
     let default_filter = match cli.command {
-        Command::Serve => "eco=info,eco_core=info,eco_capture=info,eco_transcribe=info,eco_ipc=info",
+        Some(Command::Serve | Command::Ui) | None => {
+            "eco=info,eco_core=info,eco_capture=info,eco_transcribe=info,eco_ipc=info,eco_ui=info"
+        }
         _ => "warn",
     };
     tracing_subscriber::fmt()
@@ -73,7 +83,8 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    match cli.command {
+    match cli.command.unwrap_or(Command::Ui) {
+        Command::Ui => ui::run(),
         Command::Record { out, device } => record(out, device),
         Command::Devices => devices(),
         Command::Transcribe { wav } => transcribe(&wav),
@@ -96,7 +107,11 @@ fn models_status() -> Result<()> {
     let dir = models_dir()?;
     println!("Modelos en {}", dir.display());
     for spec in REQUIRED_MODELS {
-        let mark = if models::is_installed(&dir, &spec) { "✓" } else { "✗ falta" };
+        let mark = if models::is_installed(&dir, &spec) {
+            "✓"
+        } else {
+            "✗ falta"
+        };
         println!("  {mark} {} ({})", spec.label, spec.file_name);
     }
     Ok(())
@@ -109,7 +124,11 @@ fn models_download() -> Result<()> {
             eprintln!("✓ {} ya está instalado", spec.label);
             continue;
         }
-        eprintln!("↓ Descargando {} ({:.0} MB)…", spec.label, spec.size as f64 / 1e6);
+        eprintln!(
+            "↓ Descargando {} ({:.0} MB)…",
+            spec.label,
+            spec.size as f64 / 1e6
+        );
         let mut on_progress = |p: DownloadProgress| {
             let filled = (p.fraction() * 30.0).round() as usize;
             eprint!(
@@ -141,7 +160,8 @@ fn transcribe(wav: &Path) -> Result<()> {
 
     let cancel = CancelToken::default();
     let cancel_on_ctrlc = cancel.clone();
-    ctrlc::set_handler(move || cancel_on_ctrlc.cancel()).context("no se pudo instalar el manejador de Ctrl+C")?;
+    ctrlc::set_handler(move || cancel_on_ctrlc.cancel())
+        .context("no se pudo instalar el manejador de Ctrl+C")?;
 
     let transcript = transcriber.transcribe(&samples, &cancel, |p| {
         match p {
@@ -166,7 +186,8 @@ fn transcribe(wav: &Path) -> Result<()> {
 }
 
 fn devices() -> Result<()> {
-    let devices = eco_capture::list_input_devices().context("no se pudieron listar los micrófonos")?;
+    let devices =
+        eco_capture::list_input_devices().context("no se pudieron listar los micrófonos")?;
     if devices.is_empty() {
         println!("No se encontró ningún micrófono.");
     }

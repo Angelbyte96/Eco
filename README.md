@@ -11,7 +11,7 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 | a | Workspace + captura de micrófono a WAV (`eco record`) | ✅ |
 | b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ✅ |
 | c | IPC y `eco toggle-dictado` | ✅ |
-| d | UI en GPUI (Grabando / Transcribiendo / Listo) | ⏳ |
+| d | UI en GPUI (Grabando / Transcribiendo / Listo) | ✅ |
 | e | Portapapeles, notificación, historial y ajustes | ⏳ |
 
 ## Arquitectura
@@ -23,7 +23,8 @@ crates/
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
 ├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
 ├── ipc       Socket Unix (modo 0600), protocolo versionado y cliente/servidor de instancia única
-└── app       Binario `eco` (CLI; más adelante también la UI)
+├── ui        Ventana GPUI (presentador, editor multilínea, estados de S7)
+└── app       Binario `eco` (CLI y ventana) + driver de dictado compartido con `eco serve`
 ```
 
 Principios:
@@ -50,7 +51,8 @@ sudo apt install -y build-essential pkg-config cmake clang libclang-dev \
 sudo apt install -y nvidia-cuda-toolkit
 ```
 
-Rust estable reciente (probado con 1.99): <https://rustup.rs>.
+El repo fija **Rust 1.100.1** en `rust-toolchain.toml` (rustup lo instala solo la primera vez): <https://rustup.rs>.
+gpui 0.3.0 usa APIs de la biblioteca estándar que todavía no están en 1.99, por eso el pin.
 
 > **Homebrew en Linux:** si `which pkg-config` apunta a `/home/linuxbrew/...`, ese `pkg-config` no ve las
 > librerías de apt. Compilá con `export PKG_CONFIG=/usr/bin/pkg-config`.
@@ -74,6 +76,30 @@ Sin PipeWire se puede compilar con ALSA, que igual llega a PipeWire a través de
 ```bash
 cargo build -p eco --no-default-features
 ```
+
+## Uso (ventana)
+
+```bash
+eco                              # abre la ventana de dictado (igual que `eco ui`)
+eco ui
+```
+
+La ventana muestra:
+
+- **Listo**: botón **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
+- **Grabando**: punto rojo, cronómetro `mm:ss`, medidor de nivel del micrófono y botón **Detener**.
+  La grabación nunca se corta por silencio.
+- **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
+- **Listo ✓**: check, **Ver transcripción** y **Copiar**. El panel de transcripción es un editor
+  multilínea para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V);
+  lo editado es lo que copia el botón.
+- **Cargando modelo…** si transcribís antes de que termine la carga en segundo plano.
+- Si faltan los modelos, ofrece **Descargar modelos** con barra de progreso y verificación SHA-256.
+- Los errores (sin micrófono, sin modelo, permiso denegado, disco lleno) se muestran en español con
+  una forma de reintentar o descargar.
+
+La ventana es la instancia única: escucha en el mismo socket que `eco serve` y `eco toggle-dictado`
+la abre si no hay ninguna. `eco serve` sigue disponible como alternativa headless.
 
 ## Uso (CLI)
 
@@ -107,20 +133,24 @@ cargo test -p eco-transcribe --release -- --ignored
 
 ### Dictado por atajo (IPC)
 
-`eco serve` es la instancia sin ventana: escucha en `$XDG_RUNTIME_DIR/eco.sock` (solo tu usuario,
-permisos `0600`) y maneja la sesión de dictado. `eco toggle-dictado` le manda el comando; si no hay
-instancia, la arranca desacoplada y espera hasta 5 s a que escuche. El primer *toggle* empieza a grabar,
-el segundo detiene y transcribe en segundo plano; el texto sale por la salida estándar y los cambios de
-estado van al registro `~/.local/share/eco/serve.log`.
+La ventana (`eco` / `eco ui`) y `eco serve` comparten el mismo driver de dictado y el mismo socket
+`$XDG_RUNTIME_DIR/eco.sock` (solo tu usuario, permisos `0600`). `eco toggle-dictado` manda el comando a
+la instancia en ejecución; si no hay ninguna, **abre la ventana desacoplada** y espera hasta 5 s a que
+escuche. El primer *toggle* empieza a grabar, el segundo detiene y transcribe en segundo plano.
 
 ```bash
-eco serve                        # instancia de control (normalmente la arranca el atajo)
-eco toggle-dictado              # empieza o termina un dictado
+eco                              # abre la ventana (lo normal para el atajo)
+eco serve                        # alternativa headless, sin ventana
+eco toggle-dictado              # empieza o termina un dictado en la instancia viva
 ```
 
+Con `eco serve`, el texto sale por la salida estándar (o por `~/.local/share/eco/serve.log` si lo
+arrancó el atajo) y los cambios de estado van al registro. Con la ventana, el texto aparece en
+**Ver transcripción**.
+
 Si una instancia anterior quedó colgada, el socket huérfano se reemplaza al arrancar; si hay una
-instancia viva, la segunda no se adueña del socket. Para cerrarla se envía `quit` por el socket (lo hará
-el menú de la UI en T4): la instancia responde y borra su socket.
+instancia viva, la segunda no se adueña del socket. Enviar `quit` por el socket detiene la instancia,
+guarda una grabación abierta y borra el socket; en la ventana además la cierra.
 
 Atajo personalizado en GNOME (Ajustes → Teclado → Atajos personalizados → +), con comandos de una sola
 línea para que zsh no parta el pegado:
@@ -134,8 +164,9 @@ gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/or
 ```
 
 Pulsá el atajo, hablá con las pausas que quieras (la grabación nunca se corta sola) y volvé a pulsarlo:
-el texto queda en `~/.local/share/eco/serve.log` si la instancia se lanzó sola, o en la terminal donde
-corre `eco serve`. La UI de la fase 1 (T4) mostrará el estado y copiará el texto.
+el texto aparece en la ventana. Si usás `eco serve`, queda en `~/.local/share/eco/serve.log` cuando la
+instancia se lanzó sola, o en la terminal donde corre. La ventana muestra el estado y permite corregir
+y copiar el texto.
 
 ### Prueba manual de reconexión
 
@@ -155,7 +186,7 @@ corre `eco serve`. La UI de la fase 1 (T4) mostrará el estado y copiará el tex
 | Historial | `~/.local/share/eco/history.sqlite3` |
 | Ajustes | `~/.config/eco/settings.json` |
 | Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` (permisos `0600`) |
-| Registro del servidor | `~/.local/share/eco/serve.log` |
+| Registro de la instancia lanzada por el atajo | `~/.local/share/eco/serve.log` |
 
 ## Licencia
 
