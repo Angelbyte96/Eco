@@ -81,3 +81,72 @@ fn transcribes_spanish_sample_with_long_pause() {
         "VAD should drop the silent pause"
     );
 }
+
+/// Three copies of the public-domain fixture with long thinking pauses, so the
+/// clip lasts more than a minute: the shape of a real dictation, where
+/// Whisper used to loop on the last sentence it heard.
+#[test]
+#[ignore = "requiere los modelos descargados (eco models download)"]
+fn long_dictation_does_not_repeat_sentences() {
+    let dir = models_dir();
+    let mut transcriber = Transcriber::load(
+        &models::model_path(&dir, &WHISPER_LARGE_V3_TURBO),
+        &models::model_path(&dir, &SILERO_VAD),
+        Backend::preferred(),
+    )
+    .expect("load models");
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/es-muestra.wav");
+    let speech = audio::load_for_whisper(&fixture).expect("load fixture");
+    let copies = 3;
+    // The last copy is cut after 6 s: like a real dictation it ends on a short
+    // trailing window, which is where the model used to keep talking.
+    let tail = 6 * 16_000;
+    let pause = 8 * 16_000;
+    let mut samples = Vec::with_capacity(speech.len() * copies + tail + pause * copies);
+    for copy in 0..copies {
+        if copy > 0 {
+            samples.extend(std::iter::repeat_n(0.0_f32, pause));
+        }
+        samples.extend_from_slice(&speech);
+    }
+    samples.extend(std::iter::repeat_n(0.0_f32, pause));
+    samples.extend_from_slice(&speech[..tail]);
+    assert!(
+        samples.len() > 60 * 16_000,
+        "el clip de prueba debe durar más de un minuto"
+    );
+
+    let transcript = transcriber
+        .transcribe(&samples, &CancelToken::default(), |_| {})
+        .expect("transcribe");
+    println!("transcripción: {}", transcript.text);
+    let text = normalize(&transcript.text);
+
+    let expected = normalize(include_str!("fixtures/es-muestra.txt"));
+    let expected_words: Vec<&str> = expected.split_whitespace().collect();
+    let hits = expected_words.iter().filter(|w| text.contains(**w)).count();
+    assert!(
+        hits * 10 >= expected_words.len() * 8,
+        "se reconocieron {hits}/{} palabras: «{text}»",
+        expected_words.len()
+    );
+
+    // Every verse was spoken once per copy, so none may appear more times; the
+    // first verse is also the one the 6 s tail starts with.
+    let verses: Vec<String> = include_str!("fixtures/es-muestra.txt")
+        .lines()
+        .map(normalize)
+        .filter(|verse| verse.split_whitespace().count() >= 4)
+        .collect();
+    assert_eq!(verses.len(), 4, "se esperaban cuatro versos en el fixture");
+    for (index, verse) in verses.iter().enumerate() {
+        let opening = verse.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+        let spoken = copies + usize::from(index == 0);
+        let heard = text.matches(&opening).count();
+        assert!(
+            heard <= spoken,
+            "«{opening}» se dijo {spoken} veces pero aparece {heard}: «{text}»"
+        );
+    }
+}
