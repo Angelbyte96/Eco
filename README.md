@@ -123,6 +123,19 @@ La ventana muestra:
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
   corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada. Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
+- **Limpieza del historial**: en **Historial**, la fila **Borrar historial:** borra las entradas
+  anteriores a «1 día», «7 días» o «30 días» (mismo criterio de días calendario que los audios: el
+  13, «1 día» borra el 12 y anteriores y conserva el 13) y **Todo**, que borra todas. Al borrar una
+  entrada se borra también su WAV con las mismas reglas: solo archivos dentro de `recordings/` y sin
+  seguir enlaces; un archivo guardado fuera de esa carpeta se conserva, pero la entrada se borra
+  igual. «Todo» pide confirmación: el botón pasa a «¿Seguro? Borrar todo» y hace falta un segundo
+  clic; tocar otro botón o cerrar el panel la cancela. En **Ajustes**, «Conservar historial» ofrece
+  «1 día», «7 días», «30 días» o «Nunca» (predeterminado: el historial no se limpia solo; un
+  `settings.json` viejo sin ese campo usa «Nunca»). La limpieza automática corre al arrancar y
+  después de cada dictado guardado; nunca borra la entrada ni el audio de un dictado en curso o en
+  transcripción, una fecha ilegible no se borra por antigüedad (sí con «Todo»), y un fallo se
+  registra con `tracing` y, en las acciones manuales, muestra un aviso en español sin detener Eco.
+  Después de borrar, la lista y «Audios: N» se actualizan.
 - **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
   (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire), «Idioma: Español /
   Inglés / Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca»

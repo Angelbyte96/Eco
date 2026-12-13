@@ -16,9 +16,9 @@ High risk: T3 deletes history rows and their audio (item 1); T2 changes the reco
 
 ## Tasks
 
-- [x] T1 S1 S2 — Settings/history as exclusive tabs — inline — commit: (this commit)
-- [ ] T2 S3 S7(audio) — Record mono 16 kHz 16-bit — worker — commit:
-- [ ] T3 S4 S5 S6 S7(history) — History cleanup manual + automatic — worker — commit:
+- [x] T1 S1 S2 — Settings/history as exclusive tabs — inline — commit: e1eaa4d
+- [x] T2 S3 S7(audio) — Record mono 16 kHz 16-bit — worker — commit: 22a7e91
+- [x] T3 S4 S5 S6 S7(history) — History cleanup manual + automatic — worker — commit: (next)
 - [ ] T4 — Independent verification of T2 and T3 (high risk) — gentle-ai-verify — commit: n/a
 
 ## Log
@@ -27,3 +27,5 @@ High risk: T3 deletes history rows and their audio (item 1); T2 changes the reco
 - L2 (user answers, 2026-12-13, verbatim): "1. ¿Cómo guardamos los audios para que pesen menos? — Mono 16 kHz 16 bits (recomendado) 2. En Historial, ¿qué tiene que borrar el botón con 1 / 7 / 30 días? — Lo más viejo que N días + «Todo» 3. ¿El historial también se limpia solo, como los audios? — También automático 4. La limpieza de audios funcionó en tu prueba. ¿Mergeo el PR #10 ya? — Sí, mergealo". PR #10 merged (main 7ed2c13).
 - L3 Diagnosis (log 2026-12-13 20:18Z): «Cargando modelo» on a cold start is expected — model load took 3.7 s and 2.9 s; the first recording was stopped after 1.8 s, so the transcription waited for the model (phase-1 S15). No change requested.
 - L4 Environment: build with `PKG_CONFIG=/usr/bin/pkg-config`; never run `cargo fmt` (repo is ~120-column, no rustfmt.toml). Current recordings: stereo 48 kHz f32 (23 MB/min).
+- L5 Evidence T2 (worker): RED capture 8 failing + dsp to_i16 missing, then GREEN; 1 min = 1,920,044 bytes (~115 MB/h) pinned by a test; old f32 files still load; hardware live_switch test (#[ignore]) not run.
+- L6 Evidence T3 (worker): RED core 13 failing, history/ui/app compile errors, then GREEN; decisions: «Todo» needs a second click («¿Seguro? Borrar todo»), a file outside recordings/ is kept but its row is deleted, text-less rows are deleted by age/«Todo» (spec protects only in-progress and unparsable dates). Combined workspace: 243 passed, 4 ignored; clippy clean.

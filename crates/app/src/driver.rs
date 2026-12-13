@@ -19,8 +19,9 @@ use eco_capture::{
 };
 use eco_core::{
     AppPaths, AudioEntry, BackendChoice, CleanupMode, CleanupPlan, DictationState,
-    DriverCommand, DriverEvent, DriverMode, Effect, HistoryItem, Input, LocalDate, MicrophoneInfo,
-    ModelStatus, Session, Settings, Snapshot, UserError, cleanup_plan, plan_backends,
+    DriverCommand, DriverEvent, DriverMode, Effect, HistoryCleanup, HistoryEntry, HistoryItem,
+    HistoryRetention, Input, LocalDate, MicrophoneInfo, ModelStatus, Session, Settings, Snapshot,
+    UserError, cleanup_plan, history_cleanup_plan, plan_backends,
 };
 use eco_history::{History, NewEntry};
 use eco_ipc::{Reply, Request};
@@ -54,17 +55,24 @@ enum Worker {
 
 /// A cleanup handed to the dedicated worker thread so the driver never blocks (S5).
 struct CleanupRequest {
+    /// Audio files to delete.
     plan: CleanupPlan,
+    /// A manual action (S9): failures show a Spanish notice.
     manual: bool,
+    /// History rows to delete once the files are gone (S4); empty for an
+    /// audio-only cleanup.
+    history_ids: Vec<i64>,
 }
 
 /// What a cleanup deleted, for logging and the manual failure notice (S9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CleanupOutcome {
     manual: bool,
     deleted: usize,
     failed: usize,
     deleted_bytes: u64,
+    /// Planned history rows, deleted on the driver thread after the files (S4).
+    history_ids: Vec<i64>,
 }
 
 /// History entries safe to plan, paths that must stay protected and an optional
@@ -221,6 +229,9 @@ impl Driver {
         // happens on the cleanup worker thread.
         self.refresh_audio_usage();
         self.cleanup_now(CleanupMode::Automatic);
+        // S5: the history is cleaned automatically at startup too.
+        let history_retention = self.settings.history_retention;
+        self.cleanup_history(HistoryCleanup::Automatic(history_retention));
         loop {
             match self.commands.recv_timeout(POLL) {
                 Ok(command) => {
@@ -275,6 +286,10 @@ impl Driver {
             DriverCommand::SetRetention(retention) => {
                 self.update_settings(|settings| settings.audio_retention = retention);
             }
+            DriverCommand::SetHistoryRetention(retention) => {
+                self.update_settings(|settings| settings.history_retention = retention);
+            }
+            DriverCommand::DeleteHistory(cleanup) => self.cleanup_history(cleanup),
             DriverCommand::DeleteAudios => self.cleanup_now(CleanupMode::Manual),
             DriverCommand::LoadAudioUsage => self.refresh_audio_usage(),
             DriverCommand::SaveHistoryText { id, text } => self.save_history_text(id, &text),
@@ -425,6 +440,7 @@ impl Driver {
             let request = CleanupRequest {
                 plan,
                 manual: mode == CleanupMode::Manual,
+                history_ids: Vec::new(),
             };
             match self.cleanup.send(request) {
                 Ok(()) => queued = true,
@@ -456,22 +472,156 @@ impl Driver {
         let _ = self.events.send(DriverEvent::AudioUsage { deletable_bytes });
     }
 
+    /// S4/S5/S6: plans a history cleanup and hands the audio files to the
+    /// cleanup worker; the rows are deleted when it finishes, so the list and
+    /// the «Audios» size are refreshed once with the final state.
+    fn cleanup_history(&mut self, cleanup: HistoryCleanup) {
+        // «Nunca» disables the automatic cleanup entirely (S5).
+        if matches!(cleanup, HistoryCleanup::Automatic(HistoryRetention::Never)) {
+            return;
+        }
+        let items = match self.history_items() {
+            Ok(items) => items,
+            Err(problem) => {
+                warn!(%problem, "no se pudo leer el historial para limpiarlo");
+                if cleanup.is_manual() {
+                    let _ = self.events.send(DriverEvent::Notice(
+                        "No se pudo leer el historial; no se borró nada.".into(),
+                    ));
+                }
+                return;
+            }
+        };
+        let (plan, audio_problem) = self.history_plan(&items, cleanup);
+        // S6: a manual action says when the audio set could not be inspected;
+        // the rows are deleted anyway, because a kept file is not a kept entry.
+        if let Some(problem) = &audio_problem
+            && cleanup.is_manual()
+        {
+            let _ = self.events.send(DriverEvent::Notice(format!(
+                "No se pudieron revisar los audios del historial ({problem}); las entradas se borran igualmente."
+            )));
+        }
+        if plan.is_empty() {
+            return;
+        }
+        info!(
+            entradas = plan.len(),
+            audios = plan.audios.len(),
+            ?cleanup,
+            "limpiando historial"
+        );
+        let request = CleanupRequest {
+            plan: CleanupPlan { audios: plan.audios },
+            manual: cleanup.is_manual(),
+            history_ids: plan.ids,
+        };
+        if let Err(err) = self.cleanup.send(request) {
+            warn!(error = %err, "no se pudo encolar la limpieza del historial");
+        }
+    }
+
+    /// S4/S6: applies the pure policy, then keeps only audios that live directly
+    /// in the recordings folder (the same confinement as the audio cleanup).
+    /// The optional problem is what a manual action must report.
+    fn history_plan(
+        &self,
+        items: &[HistoryItem],
+        cleanup: HistoryCleanup,
+    ) -> (eco_core::HistoryCleanupPlan, Option<String>) {
+        let entries: Vec<HistoryEntry> = items
+            .iter()
+            .map(|item| HistoryEntry {
+                id: item.id,
+                date: local_date(&item.created_at),
+                path: item.audio_path.clone(),
+            })
+            .collect();
+        let in_progress = self.in_progress_audio().map(Path::to_path_buf);
+        let mut plan = history_cleanup_plan(
+            &entries,
+            local_today(),
+            cleanup,
+            in_progress.as_deref(),
+        );
+        let canonical_root = match self.paths.recordings_dir.canonicalize() {
+            Ok(root) => root,
+            Err(err) => {
+                warn!(
+                    path = %self.paths.recordings_dir.display(),
+                    error = %err,
+                    "no se pudo canonicalizar la carpeta de grabaciones para limpiar el historial"
+                );
+                plan.audios.clear();
+                return (
+                    plan,
+                    Some(format!("no se pudo revisar la carpeta de grabaciones ({err})")),
+                );
+            }
+        };
+        plan.audios.retain(|audio| {
+            audio_path_inside_recordings(&self.paths.recordings_dir, &canonical_root, &audio.path)
+        });
+        (plan, None)
+    }
+
     /// S9: a failed manual deletion is reported; automatic ones are only logged.
     fn handle_cleanup_done(&mut self, outcome: CleanupOutcome) {
         info!(
             deleted = outcome.deleted,
             failed = outcome.failed,
             bytes = outcome.deleted_bytes,
+            rows = outcome.history_ids.len(),
             manual = outcome.manual,
-            "limpieza de audios terminada"
+            "limpieza terminada"
         );
-        if outcome.manual && outcome.failed > 0 {
-            let _ = self.events.send(DriverEvent::Notice(
-                "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones."
-                    .into(),
-            ));
+        let rows_failed = self.delete_history_rows(&outcome.history_ids);
+        if outcome.manual {
+            let notice = match (outcome.failed > 0, rows_failed > 0) {
+                (true, true) => Some(
+                    "No se pudieron borrar algunos audios ni algunas entradas del historial; revisá los permisos.",
+                ),
+                (true, false) => Some(
+                    "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones.",
+                ),
+                (false, true) => Some("No se pudieron borrar algunas entradas del historial."),
+                (false, false) => None,
+            };
+            if let Some(notice) = notice {
+                let _ = self.events.send(DriverEvent::Notice(notice.into()));
+            }
         }
         self.refresh_audio_usage();
+    }
+
+    /// Deletes every planned row in one transaction (S4) and refreshes the
+    /// history list (S6). Returns how many rows could not be deleted.
+    fn delete_history_rows(&mut self, ids: &[i64]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let Some(history) = &self.history else {
+            warn!(
+                planned = ids.len(),
+                "el historial no está disponible; no se borraron entradas"
+            );
+            return ids.len();
+        };
+        match history.delete_by_ids(ids) {
+            Ok(deleted) => {
+                info!(
+                    deleted,
+                    planned = ids.len(),
+                    "entradas del historial borradas"
+                );
+                self.send_history();
+                0
+            }
+            Err(err) => {
+                warn!(error = %err, "no se pudieron borrar entradas del historial");
+                ids.len()
+            }
+        }
     }
 
     fn save_history_text(&mut self, id: i64, text: &str) {
@@ -1043,8 +1193,10 @@ impl Driver {
                 // S6: keep «Audios: N» current even when nothing is old enough
                 // to clean automatically.
                 self.refresh_audio_usage();
-                // S5: the second automatic cleanup moment.
+                // S5: the second automatic cleanup moment, for audios and rows.
                 self.cleanup_now(CleanupMode::Automatic);
+                let history_retention = self.settings.history_retention;
+                self.cleanup_history(HistoryCleanup::Automatic(history_retention));
             }
             Err(err) => {
                 warn!(error = %err, "no se pudo guardar el dictado en el historial");
@@ -1272,6 +1424,7 @@ fn cleanup_worker(requests: Receiver<CleanupRequest>, workers: Sender<Worker>) {
             deleted,
             failed,
             deleted_bytes,
+            history_ids: request.history_ids,
         };
         if workers.send(Worker::Cleanup(outcome)).is_err() {
             break;
@@ -1673,6 +1826,23 @@ mod tests {
         ));
     }
 
+    /// RFC 3339 timestamp for `days` whole days before the real local today, so
+    /// the calendar-day tests never depend on the machine date.
+    fn days_ago(days: i64) -> String {
+        (chrono::Local::now() - chrono::Duration::days(days)).to_rfc3339()
+    }
+
+    fn insert_history(history: &History, path: &Path, created_at: &str, text: &str) -> i64 {
+        history
+            .insert(&NewEntry {
+                created_at: created_at.into(),
+                duration: Duration::ZERO,
+                audio_path: path.to_path_buf(),
+                text: text.into(),
+            })
+            .expect("insertar en el historial")
+    }
+
     /// Authored scratch folder outside the worktree, removed when the test ends.
     struct Scratch {
         path: PathBuf,
@@ -1756,6 +1926,7 @@ mod tests {
             deleted: 1,
             failed: 2,
             deleted_bytes: 0,
+            history_ids: Vec::new(),
         });
         assert!(
             h.notices()
@@ -1773,6 +1944,7 @@ mod tests {
             deleted: 0,
             failed: 2,
             deleted_bytes: 0,
+            history_ids: Vec::new(),
         });
         assert!(h.notices().is_empty());
         h.finish();
@@ -2205,6 +2377,284 @@ mod tests {
         assert_eq!(request.plan.audios.len(), 1);
         assert_eq!(request.plan.audios[0].path, old);
         assert!(current.exists());
+        h.finish();
+    }
+
+    #[test]
+    fn history_cleanup_deletes_rows_and_audios_together() {
+        let mut h = Harness::new("history-delete-together");
+        let old = h.driver.paths.recordings_dir.join("viejo.wav");
+        let today_audio = h.driver.paths.recordings_dir.join("hoy.wav");
+        std::fs::write(&old, vec![0_u8; 2048]).expect("audio viejo");
+        std::fs::write(&today_audio, b"wav").expect("audio de hoy");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let old_id = insert_history(&history, &old, &days_ago(1), "viejo");
+        let today_id = insert_history(&history, &today_audio, &days_ago(0), "hoy");
+        h.driver.history = Some(history);
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
+
+        let request = cleanup_rx.try_recv().expect("limpieza encolada");
+        assert!(request.manual, "el botón del historial es una acción manual");
+        assert_eq!(request.history_ids, vec![old_id]);
+        assert_eq!(request.plan.audios.len(), 1);
+        assert_eq!(request.plan.audios[0].path, old);
+
+        let (deleted, failed, bytes) = delete_planned(&request.plan);
+        assert_eq!((deleted, failed, bytes), (1, 0, 2048));
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: true,
+            deleted,
+            failed,
+            deleted_bytes: bytes,
+            history_ids: request.history_ids,
+        });
+
+        assert!(!old.exists(), "el audio viejo se borra con su fila");
+        assert!(today_audio.exists(), "el audio de hoy se conserva");
+        let history = h.driver.history.as_ref().expect("historial");
+        assert!(history.get(old_id).expect("leer").is_none());
+        assert!(history.get(today_id).expect("leer").is_some());
+        let events: Vec<DriverEvent> = h.events.try_iter().collect();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                DriverEvent::History(items) if items.len() == 1 && items[0].id == today_id
+            )),
+            "la lista se refresca después de borrar (S6)"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, DriverEvent::Notice(_))),
+            "sin fallos no hay aviso"
+        );
+        h.finish();
+    }
+
+    #[test]
+    fn a_history_audio_outside_recordings_is_kept_but_its_row_is_deleted() {
+        let mut h = Harness::new("history-outside-audio");
+        let outside = h.dir.join("fuera.wav");
+        std::fs::write(&outside, b"wav").expect("audio fuera");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let id = insert_history(&history, &outside, "2020-01-01T10:00:00-03:00", "viejo");
+        h.driver.history = Some(history);
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
+
+        let request = cleanup_rx.try_recv().expect("limpieza encolada");
+        assert_eq!(request.history_ids, vec![id]);
+        assert!(
+            request.plan.audios.is_empty(),
+            "un archivo fuera de recordings/ nunca se borra"
+        );
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: true,
+            deleted: 0,
+            failed: 0,
+            deleted_bytes: 0,
+            history_ids: request.history_ids,
+        });
+
+        assert!(outside.exists(), "el archivo fuera de la carpeta queda");
+        let history = h.driver.history.as_ref().expect("historial");
+        assert!(
+            history.get(id).expect("leer").is_none(),
+            "la fila se borra igual: la confirmación protege archivos, no el historial"
+        );
+        assert!(h.notices().is_empty());
+        h.finish();
+    }
+
+    #[test]
+    fn a_missing_history_audio_counts_as_deleted_with_its_row() {
+        let mut h = Harness::new("history-missing-audio");
+        let missing = h.driver.paths.recordings_dir.join("faltante.wav");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let id = insert_history(&history, &missing, "2020-01-01T10:00:00-03:00", "viejo");
+        h.driver.history = Some(history);
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
+
+        let request = cleanup_rx.try_recv().expect("limpieza encolada");
+        assert_eq!(request.plan.audios.len(), 1, "un audio ya borrado se planifica");
+        let (deleted, failed, bytes) = delete_planned(&request.plan);
+        assert_eq!((deleted, failed, bytes), (1, 0, 0));
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: true,
+            deleted,
+            failed,
+            deleted_bytes: bytes,
+            history_ids: request.history_ids,
+        });
+
+        let history = h.driver.history.as_ref().expect("historial");
+        assert!(history.get(id).expect("leer").is_none());
+        assert!(h.notices().is_empty());
+        h.finish();
+    }
+
+    #[test]
+    fn a_failed_manual_history_cleanup_shows_a_spanish_notice() {
+        let mut h = Harness::new("history-failure-notice");
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: true,
+            deleted: 0,
+            failed: 0,
+            deleted_bytes: 0,
+            history_ids: vec![42],
+        });
+        assert!(
+            h.notices()
+                .iter()
+                .any(|notice| notice.contains("entradas del historial")),
+            "un fallo manual del historial muestra aviso en español (S6)"
+        );
+        h.finish();
+    }
+
+    #[test]
+    fn a_failed_automatic_history_cleanup_stays_silent() {
+        let mut h = Harness::new("history-failure-silent");
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: false,
+            deleted: 0,
+            failed: 0,
+            deleted_bytes: 0,
+            history_ids: vec![42],
+        });
+        assert!(h.notices().is_empty());
+        h.finish();
+    }
+
+    #[test]
+    fn the_in_progress_audio_is_never_deleted_from_the_history() {
+        let mut h = Harness::new("history-in-progress");
+        let current = h.driver.paths.recordings_dir.join("en-curso.wav");
+        let old = h.driver.paths.recordings_dir.join("viejo.wav");
+        std::fs::write(&current, b"wav").expect("audio en curso");
+        std::fs::write(&old, b"wav").expect("audio viejo");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let current_id = insert_history(&history, &current, "2020-01-01T10:00:00-03:00", "en curso");
+        let old_id = insert_history(&history, &old, "2020-01-01T10:00:00-03:00", "viejo");
+        h.driver.history = Some(history);
+        h.driver.recording_path = Some(current.clone());
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.cleanup_history(HistoryCleanup::Everything);
+
+        let request = cleanup_rx.try_recv().expect("limpieza encolada");
+        assert_eq!(request.history_ids, vec![old_id]);
+        assert_ne!(request.history_ids, vec![current_id, old_id]);
+        assert_eq!(request.plan.audios.len(), 1);
+        assert_eq!(request.plan.audios[0].path, old);
+        h.finish();
+    }
+
+    #[test]
+    fn unparsable_dates_are_only_deleted_by_everything() {
+        let mut h = Harness::new("history-unparsable");
+        let broken = h.driver.paths.recordings_dir.join("roto.wav");
+        let old = h.driver.paths.recordings_dir.join("viejo.wav");
+        std::fs::write(&broken, b"wav").expect("audio roto");
+        std::fs::write(&old, b"wav").expect("audio viejo");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let broken_id = insert_history(&history, &broken, "fecha ilegible", "roto");
+        let old_id = insert_history(&history, &old, "2020-01-01T10:00:00-03:00", "viejo");
+        h.driver.history = Some(history);
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
+        let by_age = cleanup_rx.try_recv().expect("limpieza por edad");
+        assert_eq!(by_age.history_ids, vec![old_id]);
+        assert_eq!(by_age.plan.audios.len(), 1);
+        assert_eq!(by_age.plan.audios[0].path, old);
+
+        h.driver.cleanup_history(HistoryCleanup::Everything);
+        let all = cleanup_rx.try_recv().expect("limpieza de todo");
+        assert_eq!(all.history_ids, vec![broken_id, old_id]);
+        assert_eq!(all.plan.audios.len(), 2);
+        h.finish();
+    }
+
+    #[test]
+    fn a_manual_history_cleanup_reports_an_unreviewable_recordings_folder() {
+        let mut h = Harness::new("history-canonicalize-failure");
+        h.driver.paths.recordings_dir = h.dir.join("sin-grabaciones");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let id = insert_history(
+            &history,
+            &h.dir.join("fuera.wav"),
+            "2020-01-01T10:00:00-03:00",
+            "viejo",
+        );
+        h.driver.history = Some(history);
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
+
+        let request = cleanup_rx.try_recv().expect("limpieza encolada");
+        assert_eq!(request.history_ids, vec![id], "las filas se borran igual");
+        assert!(request.plan.audios.is_empty(), "sin carpeta no hay audio borrable");
+        assert!(
+            h.notices()
+                .iter()
+                .any(|notice| notice.contains("No se pudieron revisar los audios del historial")),
+            "una acción manual avisa cuando no puede revisar los audios"
+        );
+        h.finish();
+    }
+
+    #[test]
+    fn saving_a_dictation_queues_an_automatic_history_cleanup() {
+        let mut h = Harness::new("history-auto-after-save");
+        h.driver.settings.history_retention = HistoryRetention::OneDay;
+        let old = h.driver.paths.recordings_dir.join("viejo.wav");
+        std::fs::write(&old, b"wav").expect("audio viejo");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let old_id = insert_history(&history, &old, "2020-01-01T10:00:00-03:00", "viejo");
+        h.driver.history = Some(history);
+        h.driver.last_audio = Some(h.driver.paths.recordings_dir.join("hoy.wav"));
+        h.driver.last_duration = Some(Duration::ZERO);
+        h.driver.session.handle(Input::ModelLoaded);
+        h.driver.session.handle(Input::Toggle);
+        h.driver.session.handle(Input::Toggle);
+        h.driver
+            .session
+            .handle(Input::TranscriptionFinished("texto nuevo".into()));
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.save_history();
+
+        let history_request = cleanup_rx
+            .try_iter()
+            .find(|request| !request.history_ids.is_empty())
+            .expect("limpieza automática del historial encolada");
+        assert!(!history_request.manual);
+        assert_eq!(history_request.history_ids, vec![old_id]);
+        assert_eq!(history_request.plan.audios.len(), 1);
+        assert_eq!(history_request.plan.audios[0].path, old);
+        h.finish();
+    }
+
+    #[test]
+    fn changing_history_retention_persists_it() {
+        let mut h = Harness::new("history-retention");
+        h.driver
+            .handle_command(DriverCommand::SetHistoryRetention(HistoryRetention::SevenDays));
+        let saved = Settings::load(&h.driver.paths.settings_file).settings;
+        assert_eq!(saved.history_retention, HistoryRetention::SevenDays);
         h.finish();
     }
 

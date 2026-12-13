@@ -7,6 +7,7 @@
 pub mod cleanup;
 pub mod driver;
 pub mod error;
+pub mod history_cleanup;
 pub mod mode;
 pub mod paths;
 pub mod session;
@@ -22,9 +23,12 @@ pub use session::{DictationState, Effect, Input, Notice, Session};
 pub use cleanup::{
     AudioEntry, CleanupMode, CleanupPlan, DeletableAudio, LocalDate, cleanup_plan, format_size,
 };
+pub use history_cleanup::{
+    HistoryCleanup, HistoryCleanupPlan, HistoryEntry, history_cleanup_plan,
+};
 pub use settings::{
-    Acceleration, AudioRetention, BackendChoice, BackendPlan, Language, LoadedSettings, Settings,
-    SettingsError, plan_backends,
+    Acceleration, AudioRetention, BackendChoice, BackendPlan, HistoryRetention, Language,
+    LoadedSettings, Settings, SettingsError, plan_backends,
 };
 
 /// Application identifier used for data directories, the IPC socket and logs.

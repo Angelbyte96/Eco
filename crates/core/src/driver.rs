@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::error::UserError;
+use crate::history_cleanup::HistoryCleanup;
 use crate::session::DictationState;
-use crate::settings::{Acceleration, AudioRetention, Language, Settings};
+use crate::settings::{Acceleration, AudioRetention, HistoryRetention, Language, Settings};
 
 /// State of the transcription models, shown by the UI and used to decide
 /// whether a dictation can be transcribed yet.
@@ -104,6 +105,10 @@ pub enum DriverCommand {
     SetLanguage(Language),
     /// S4: change how long recordings are kept before automatic cleanup.
     SetRetention(AudioRetention),
+    /// S5: change how long history entries are kept before automatic cleanup.
+    SetHistoryRetention(HistoryRetention),
+    /// S4: delete history entries older than N days, or every entry.
+    DeleteHistory(HistoryCleanup),
     /// S6: delete every deletable audio now, regardless of age.
     DeleteAudios,
     /// S6: ask for the size of the deletable audios (answered with [`DriverEvent::AudioUsage`]).

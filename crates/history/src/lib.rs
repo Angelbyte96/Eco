@@ -174,6 +174,22 @@ impl History {
         }
         Ok(list)
     }
+
+    /// Deletes exactly these entries in one transaction (S4) and returns how
+    /// many rows existed. An id that is already gone is not an error: the
+    /// caller plans ids from the list it just read.
+    pub fn delete_by_ids(&self, ids: &[i64]) -> Result<usize, HistoryError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut deleted = 0;
+        {
+            let mut statement = tx.prepare("DELETE FROM dictations WHERE id = ?1")?;
+            for id in ids {
+                deleted += statement.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
 }
 
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryItem> {
@@ -322,6 +338,60 @@ mod tests {
             .map(|item| item.id)
             .collect();
         assert_eq!(ids, vec![newer, older]);
+    }
+
+    #[test]
+    fn deleting_by_ids_removes_only_the_planned_rows() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let first = history
+            .insert(&entry("2026-12-11T10:00:00-03:00", "uno"))
+            .expect("insertar");
+        let kept = history
+            .insert(&entry("2026-12-12T10:00:00-03:00", "dos"))
+            .expect("insertar");
+        let last = history
+            .insert(&entry("2026-12-13T10:00:00-03:00", "tres"))
+            .expect("insertar");
+
+        assert_eq!(history.delete_by_ids(&[first, last]).expect("borrar"), 2);
+
+        assert!(history.get(first).expect("leer").is_none());
+        assert!(history.get(last).expect("leer").is_none());
+        let remaining = history.get(kept).expect("leer").expect("existe");
+        assert_eq!(remaining.text, "dos");
+        let ids: Vec<i64> = history
+            .list()
+            .expect("lista")
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(ids, vec![kept]);
+    }
+
+    #[test]
+    fn deleting_with_no_ids_changes_nothing() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let id = history
+            .insert(&entry("2026-12-13T10:00:00-03:00", "uno"))
+            .expect("insertar");
+
+        assert_eq!(history.delete_by_ids(&[]).expect("borrar"), 0);
+        assert!(history.get(id).expect("leer").is_some());
+    }
+
+    #[test]
+    fn deleting_unknown_ids_only_removes_the_existing_rows() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let id = history
+            .insert(&entry("2026-12-13T10:00:00-03:00", "uno"))
+            .expect("insertar");
+
+        assert_eq!(history.delete_by_ids(&[id, id + 1]).expect("borrar"), 1);
+        assert!(history.get(id).expect("leer").is_none());
+        assert!(history.list().expect("lista").is_empty());
     }
 
     #[test]

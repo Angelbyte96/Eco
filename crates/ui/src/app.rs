@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eco_core::{DictationState, DriverCommand, DriverEvent};
+use eco_core::{DictationState, DriverCommand, DriverEvent, HistoryCleanup};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
@@ -23,7 +23,8 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, Panel, Presentation, SettingsValue, Tone, UiState, history_view, present, settings_view,
+    Action, HistoryDelete, Panel, Presentation, SettingsValue, Tone, UiState, history_view, present,
+    settings_view,
 };
 
 /// How long the button shows "Copiado ✓" (S9).
@@ -106,6 +107,8 @@ struct DictationView {
     history_id: Option<i64>,
     /// One-shot timer that clears the "Copiado ✓" feedback.
     copy_feedback: Option<Task<()>>,
+    /// S4: first click on «Todo» arms the destructive button for a second click.
+    history_confirm_all: bool,
     _events: Task<()>,
 }
 
@@ -134,6 +137,7 @@ impl DictationView {
             notifier: notifier(),
             history_id: None,
             copy_feedback: None,
+            history_confirm_all: false,
             _events: task,
         }
     }
@@ -244,10 +248,36 @@ impl DictationView {
 
     fn toggle_history(&mut self) {
         self.state.toggle_panel(Panel::History);
+        // Closing (or reopening) the panel cancels a pending «Todo» confirmation.
+        self.history_confirm_all = false;
         if self.state.history_open {
             let _ = self.commands.send(DriverCommand::LoadHistory);
         }
         info!(open = self.state.history_open, "panel de historial");
+    }
+
+    /// S4: «Todo» needs a second click on the same button, because it would
+    /// wipe every entry and its audio; the age buttons act at once.
+    fn delete_history(&mut self, action: HistoryDelete, cx: &mut Context<Self>) {
+        let cleanup = match action {
+            HistoryDelete::OlderThan(days) => {
+                self.history_confirm_all = false;
+                HistoryCleanup::OlderThanDays(days)
+            }
+            HistoryDelete::All => {
+                if !self.history_confirm_all {
+                    self.history_confirm_all = true;
+                    info!("confirmación pendiente para borrar todo el historial");
+                    cx.notify();
+                    return;
+                }
+                self.history_confirm_all = false;
+                HistoryCleanup::Everything
+            }
+        };
+        info!(?cleanup, "limpieza del historial pedida");
+        let _ = self.commands.send(DriverCommand::DeleteHistory(cleanup));
+        cx.notify();
     }
 
     fn apply_settings(&mut self, value: SettingsValue) {
@@ -257,6 +287,9 @@ impl DictationView {
             SettingsValue::Acceleration(acceleration) => DriverCommand::SetAcceleration(acceleration),
             SettingsValue::Language(language) => DriverCommand::SetLanguage(language),
             SettingsValue::Retention(retention) => DriverCommand::SetRetention(retention),
+            SettingsValue::HistoryRetention(retention) => {
+                DriverCommand::SetHistoryRetention(retention)
+            }
         };
         info!(?command, "cambio de ajustes");
         let _ = self.commands.send(command);
@@ -669,7 +702,12 @@ impl DictationView {
     }
 
     fn history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = history_view(true, &self.state.history, |path| path.exists());
+        let view = history_view(
+            true,
+            &self.state.history,
+            |path| path.exists(),
+            self.history_confirm_all,
+        );
         let mut panel = div()
             .id("history-panel")
             .flex()
@@ -695,6 +733,34 @@ impl DictationView {
             );
             return panel;
         }
+        let mut delete_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xb8b8b8))
+                    .child(view.delete_label),
+            );
+        for delete_button in view.delete_buttons {
+            let action = delete_button.action;
+            delete_row = delete_row.child(button(
+                format!("historial-borrar-{action:?}"),
+                delete_button.label,
+                if matches!(action, HistoryDelete::All) {
+                    rgb(0xb3261e)
+                } else {
+                    rgb(0x33363b)
+                },
+                cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                    this.delete_history(action, cx);
+                }),
+            ));
+        }
+        panel = panel.child(delete_row);
         for row in view.rows {
             let id = row.id;
             let row_element = div()

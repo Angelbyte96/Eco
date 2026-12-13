@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use eco_core::{
-    Acceleration, AudioRetention, DictationState, HistoryItem, Language, MicrophoneInfo, ModelStatus,
-    Settings, UserError, format_size,
+    Acceleration, AudioRetention, DictationState, HistoryItem, HistoryRetention, Language,
+    MicrophoneInfo, ModelStatus, Settings, UserError, format_size,
 };
 
 /// A button the user can press.
@@ -280,6 +280,7 @@ pub enum SettingsValue {
     Acceleration(Acceleration),
     Language(Language),
     Retention(AudioRetention),
+    HistoryRetention(HistoryRetention),
 }
 
 /// One selectable option inside a settings row.
@@ -398,6 +399,19 @@ pub fn settings_view(
             .collect(),
     });
 
+    rows.push(SettingsRow {
+        label: "Conservar historial".into(),
+        value: settings.history_retention.label().into(),
+        choices: HistoryRetention::ALL
+            .iter()
+            .map(|retention| SettingsChoice {
+                label: retention.label().into(),
+                value: SettingsValue::HistoryRetention(*retention),
+                selected: settings.history_retention == *retention,
+            })
+            .collect(),
+    });
+
     if cuda {
         rows.push(SettingsRow {
             label: "Aceleración".into(),
@@ -436,18 +450,57 @@ pub struct HistoryRow {
     pub audio: String,
 }
 
-/// The history panel: a plain list with Ver/Copiar per row.
+/// A cleanup the history panel can request (S4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryDelete {
+    /// Delete entries older than N days (calendar days, like the audio cleanup).
+    OlderThan(u32),
+    /// Delete every entry; the view asks for a second click first.
+    All,
+}
+
+/// One button of the «Borrar historial:» row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryDeleteButton {
+    pub label: String,
+    pub action: HistoryDelete,
+}
+
+/// The history panel: the cleanup row plus a plain list with Ver/Copiar per row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryView {
     pub visible: bool,
     pub rows: Vec<HistoryRow>,
+    /// S4: «Borrar historial:» with «1 día»/«7 días»/«30 días»/«Todo».
+    pub delete_label: String,
+    pub delete_buttons: Vec<HistoryDeleteButton>,
 }
 
+/// Computes the history panel.
+///
+/// `confirming_all` is true after the first click on «Todo»: the destructive
+/// button then reads «¿Seguro? Borrar todo» so a second click deletes (S4).
 pub fn history_view(
     open: bool,
     items: &[HistoryItem],
     audio_present: impl Fn(&Path) -> bool,
+    confirming_all: bool,
 ) -> HistoryView {
+    let mut delete_buttons: Vec<HistoryDeleteButton> = [1_u32, 7, 30]
+        .into_iter()
+        .map(|days| HistoryDeleteButton {
+            label: format!("{days} {}", if days == 1 { "día" } else { "días" }),
+            action: HistoryDelete::OlderThan(days),
+        })
+        .collect();
+    delete_buttons.push(HistoryDeleteButton {
+        label: if confirming_all {
+            "¿Seguro? Borrar todo".to_string()
+        } else {
+            "Todo".to_string()
+        },
+        action: HistoryDelete::All,
+    });
     HistoryView {
         visible: open,
         rows: items
@@ -464,6 +517,8 @@ pub fn history_view(
                 },
             })
             .collect(),
+        delete_label: "Borrar historial:".to_string(),
+        delete_buttons,
     }
 }
 
@@ -821,7 +876,7 @@ mod tests {
         let settings = Settings::default();
         let without = settings_view(&settings, false, &[], None);
         assert!(!without.rows.iter().any(|row| row.label == "Aceleración"));
-        assert_eq!(without.rows.len(), 4);
+        assert_eq!(without.rows.len(), 5);
 
         let with = settings_view(&settings, true, &[], None);
         let acceleration = with
@@ -995,7 +1050,7 @@ mod tests {
                 text: "texto con audio".into(),
             },
         ];
-        let view = history_view(true, &items, |path| path.ends_with("presente.wav"));
+        let view = history_view(true, &items, |path| path.ends_with("presente.wav"), false);
         assert_eq!(view.rows[0].audio, "sin audio");
         assert!(view.rows[1].audio.is_empty());
     }
@@ -1009,7 +1064,7 @@ mod tests {
             audio_path: "/tmp/a.wav".into(),
             text: format!("{}\nsegunda línea", "a".repeat(120)),
         }];
-        let view = history_view(true, &items, |_| true);
+        let view = history_view(true, &items, |_| true, false);
         assert!(view.visible);
         assert_eq!(view.rows.len(), 1);
         let row = &view.rows[0];
@@ -1019,6 +1074,86 @@ mod tests {
         assert_eq!(row.preview.chars().count(), 80);
         assert!(row.preview.ends_with('…'));
         assert!(row.audio.is_empty());
+    }
+
+    #[test]
+    fn settings_offer_history_retention_with_never_selected() {
+        let view = settings_view(&Settings::default(), false, &[], None);
+        let retention = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Conservar historial")
+            .expect("fila de historial");
+        assert_eq!(retention.value, "Nunca");
+        assert_eq!(
+            retention
+                .choices
+                .iter()
+                .map(|choice| (choice.label.as_str(), choice.selected))
+                .collect::<Vec<_>>(),
+            vec![
+                ("1 día", false),
+                ("7 días", false),
+                ("30 días", false),
+                ("Nunca", true)
+            ]
+        );
+        assert_eq!(
+            retention.choices[1].value,
+            SettingsValue::HistoryRetention(HistoryRetention::SevenDays)
+        );
+    }
+
+    #[test]
+    fn history_offers_deleting_by_age_and_everything() {
+        let items = vec![HistoryItem {
+            id: 7,
+            created_at: "2026-12-13T21:15:00-03:00".into(),
+            duration: Duration::from_secs(60),
+            audio_path: "/tmp/a.wav".into(),
+            text: "texto".into(),
+        }];
+        let view = history_view(true, &items, |_| true, false);
+        assert_eq!(view.delete_label, "Borrar historial:");
+        assert_eq!(
+            view.delete_buttons
+                .iter()
+                .map(|button| button.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1 día", "7 días", "30 días", "Todo"]
+        );
+        assert_eq!(
+            view.delete_buttons
+                .iter()
+                .map(|button| button.action)
+                .collect::<Vec<_>>(),
+            vec![
+                HistoryDelete::OlderThan(1),
+                HistoryDelete::OlderThan(7),
+                HistoryDelete::OlderThan(30),
+                HistoryDelete::All,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_delete_everything_button_asks_before_deleting() {
+        let items = vec![HistoryItem {
+            id: 7,
+            created_at: "2026-12-13T21:15:00-03:00".into(),
+            duration: Duration::from_secs(60),
+            audio_path: "/tmp/a.wav".into(),
+            text: "texto".into(),
+        }];
+        let view = history_view(true, &items, |_| true, true);
+        assert_eq!(
+            view.delete_buttons.last().expect("botón Todo").label,
+            "¿Seguro? Borrar todo"
+        );
+        assert_eq!(
+            view.delete_buttons.last().expect("botón Todo").action,
+            HistoryDelete::All
+        );
     }
 
     #[test]
