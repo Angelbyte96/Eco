@@ -4,6 +4,7 @@
 //! ([`session::Session`]) and the events it produces. Nothing here touches
 //! audio hardware, windows or the operating system directly.
 
+pub mod cleanup;
 pub mod driver;
 pub mod error;
 pub mod mode;
@@ -18,7 +19,13 @@ pub use error::UserError;
 pub use mode::Mode;
 pub use paths::AppPaths;
 pub use session::{DictationState, Effect, Input, Notice, Session};
-pub use settings::{Acceleration, BackendChoice, BackendPlan, Language, LoadedSettings, Settings, SettingsError, plan_backends};
+pub use cleanup::{
+    AudioEntry, CleanupMode, CleanupPlan, DeletableAudio, LocalDate, cleanup_plan, format_size,
+};
+pub use settings::{
+    Acceleration, AudioRetention, BackendChoice, BackendPlan, Language, LoadedSettings, Settings,
+    SettingsError, plan_backends,
+};
 
 /// Application identifier used for data directories, the IPC socket and logs.
 pub const APP_NAME: &str = "eco";
