@@ -419,19 +419,22 @@ impl Driver {
             )));
         }
         let plan = self.plan_from_candidates(mode, &candidates);
+        let mut queued = false;
         if !plan.is_empty() {
             info!(audios = plan.len(), ?mode, "limpiando audios");
             let request = CleanupRequest {
                 plan,
                 manual: mode == CleanupMode::Manual,
             };
-            if let Err(err) = self.cleanup.send(request) {
-                warn!(error = %err, "no se pudo encolar la limpieza de audios");
+            match self.cleanup.send(request) {
+                Ok(()) => queued = true,
+                Err(err) => warn!(error = %err, "no se pudo encolar la limpieza de audios"),
             }
         }
-        // R3-001: a manual request always refreshes «Audios: N», even when the
-        // plan is empty or the folder could not be reviewed.
-        if mode == CleanupMode::Manual {
+        // R3-001: a manual request always refreshes «Audios: N». When a cleanup
+        // was queued, the refresh happens once it finishes; refreshing here
+        // would race the worker and could show the size before the deletion.
+        if mode == CleanupMode::Manual && !queued {
             self.refresh_audio_usage_from(&candidates);
         }
     }
