@@ -250,7 +250,8 @@ impl Driver {
             return;
         };
         match history.update_text(id, text) {
-            Ok(true) => {}
+            // S12: refresh the UI list so re-viewing or copying uses the edit.
+            Ok(true) => self.send_history(),
             Ok(false) => warn!(id, "la entrada del historial ya no existe"),
             Err(err) => {
                 warn!(id, error = %err, "no se pudo actualizar el historial");
@@ -360,7 +361,12 @@ impl Driver {
         if self.downloading.load(Ordering::SeqCst) {
             return;
         }
-        if model_slot(&self.model).is_none() {
+        if model_slot(&self.model).is_none()
+            && matches!(
+                self.session.state(),
+                DictationState::Transcribing { .. }
+            )
+        {
             // Still in use by a transcription worker; retried when it returns.
             return;
         }

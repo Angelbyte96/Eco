@@ -18,14 +18,14 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Migrations, applied in order; index + 1 is the version they reach.
 const MIGRATIONS: &[&str] = &[
-    "CREATE TABLE dictations (
+    "CREATE TABLE IF NOT EXISTS dictations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         created_at TEXT NOT NULL,
         duration_ms INTEGER NOT NULL,
         audio_path TEXT NOT NULL,
         text TEXT NOT NULL
     );
-    CREATE INDEX idx_dictations_created ON dictations (created_at DESC, id DESC);",
+    CREATE INDEX IF NOT EXISTS idx_dictations_created ON dictations (created_at DESC, id DESC);",
 ];
 
 /// A dictation about to be stored.
@@ -90,11 +90,15 @@ impl History {
             if version <= current {
                 continue;
             }
-            self.conn.execute_batch(sql)?;
-            self.conn.execute(
+            // DDL and its version bump commit together: an interruption leaves
+            // the old version, so the retry is idempotent (IF NOT EXISTS).
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 params![version],
             )?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -201,6 +205,36 @@ mod tests {
         drop(history);
         let reopened = History::open(&path).expect("reabrir historial");
         assert_eq!(reopened.schema_version().expect("version"), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn interrupted_first_migration_reopens_and_is_usable() {
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).expect("abrir sqlite");
+            // Primer intento de migración interrumpido: `dictations` existe,
+            // el índice y la versión no.
+            conn.execute_batch(
+                "CREATE TABLE dictations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    duration_ms INTEGER NOT NULL,
+                    audio_path TEXT NOT NULL,
+                    text TEXT NOT NULL
+                );
+                CREATE TABLE schema_version (version INTEGER NOT NULL);",
+            )
+            .expect("simular migración interrumpida");
+        }
+        let history = History::open(&path).expect("reabrir historial");
+        assert_eq!(history.schema_version().expect("version"), SCHEMA_VERSION);
+        let id = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "texto"))
+            .expect("insertar");
+        assert_eq!(
+            history.get(id).expect("leer").expect("existe").text,
+            "texto"
+        );
     }
 
     #[test]

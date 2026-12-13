@@ -276,6 +276,8 @@ impl DictationView {
                 self.state.notice = Some(err);
             }
         }
+        // S9: repaint so "Copiado ✓" and clipboard errors are visible.
+        cx.notify();
         self.save_current_edit(cx);
     }
 

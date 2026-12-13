@@ -168,10 +168,9 @@ pub fn present(state: &UiState) -> Presentation {
             } else {
                 "Copiar".into()
             });
-            if state.notice.is_some() {
-                // The result is what matters; stale notices are dropped.
-                presentation.message = None;
-            }
+            // S14: a notice while Ready (history unavailable, settings save
+            // failure) must stay visible as a warning line under the result.
+            presentation.message = state.notice.clone();
         }
         DictationState::Error { error, can_retry } => {
             presentation.tone = Tone::Error;
@@ -720,6 +719,22 @@ mod tests {
             ..UiState::default()
         };
         assert!(present(&state).message.is_none());
+    }
+
+    #[test]
+    fn ready_keeps_a_notice_visible() {
+        let state = UiState {
+            dictation: ready("hola"),
+            model: ModelStatus::Ready,
+            notice: Some("El historial no está disponible; el dictado no quedó guardado.".into()),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(
+            view.message.as_deref(),
+            Some("El historial no está disponible; el dictado no quedó guardado.")
+        );
+        assert_eq!(view.copy_label.as_deref(), Some("Copiar"));
     }
 
     #[test]
