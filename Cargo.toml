@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Angelbyte96/Eco"
+rust-version = "1.88"
+
+[workspace.dependencies]
+eco-core = { path = "crates/core" }
+eco-capture = { path = "crates/capture" }
+eco-dsp = { path = "crates/dsp" }
+
+anyhow = "1.0"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.6.10", features = ["derive"] }
+cpal = "0.18.2"
+hound = "3.5.1"
+rubato = "5.1.1"
+flume = "0.12.0"
+directories = "6.0.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ctrlc = "3"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2

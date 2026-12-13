@@ -1,0 +1,26 @@
+[package]
+name = "eco"
+description = "Eco: local Spanish dictation and transcription."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "eco"
+path = "src/main.rs"
+
+[dependencies]
+eco-core.workspace = true
+eco-capture.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+ctrlc.workspace = true
+flume.workspace = true
+
+[lints]
+workspace = true
