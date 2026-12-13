@@ -1,27 +1,40 @@
-//! The GPUI window: one dictation card with the three states of S7.
+//! The GPUI window: one dictation card with the three states of S7 plus the
+//! settings and history panels of S11-S13/S20.
 //!
-//! Redraw policy: `cx.notify()` is called only when a driver event arrives.
-//! While recording the driver sends level/timer ticks at 10 Hz; outside
-//! recording nothing redraws on its own.
+//! Redraw policy: `cx.notify()` is called only when a driver event arrives or
+//! the user acts. While recording the driver sends level/timer ticks at 10 Hz;
+//! outside recording nothing redraws on its own. The "Copiado ✓" feedback uses
+//! one timer that fires once after ~2 s and then stops (S9).
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use eco_core::{DictationState, DriverCommand, DriverEvent};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseUpEvent, Task, Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, Task, Window, WindowBounds, WindowOptions, div, px, rgb, size,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::editor::TextEditor;
-use crate::presenter::{Action, Presentation, Tone, UiState, present};
+use crate::platform::{Clipboard, Notifier, clipboard, notifier};
+use crate::presenter::{
+    Action, Presentation, SettingsValue, Tone, UiState, history_view, present, settings_view,
+};
+
+/// How long the button shows "Copiado ✓" (S9).
+const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 /// Channels connecting the window with the dictation driver.
 pub struct UiChannels {
     pub events: Receiver<DriverEvent>,
     pub commands: Sender<DriverCommand>,
+    /// Whether this build has CUDA support; decides if "Aceleración" is shown.
+    pub cuda: bool,
 }
 
 /// Opens the dictation window and blocks until it is closed.
@@ -81,11 +94,22 @@ struct DictationView {
     state: UiState,
     editor: Entity<EditorView>,
     commands: Sender<DriverCommand>,
+    cuda: bool,
+    clipboard: Arc<dyn Clipboard>,
+    notifier: Arc<dyn Notifier>,
+    /// History entry being edited in the panel; edits are saved back (S12).
+    history_id: Option<i64>,
+    /// One-shot timer that clears the "Copiado ✓" feedback.
+    copy_feedback: Option<Task<()>>,
     _events: Task<()>,
 }
 
 impl DictationView {
     fn new(channels: UiChannels, cx: &mut Context<Self>) -> Self {
+        // Load the price list and the history in the background: these commands
+        // are answered with events, so the first paint stays instant.
+        let _ = channels.commands.send(DriverCommand::LoadDevices);
+        let _ = channels.commands.send(DriverCommand::LoadHistory);
         let editor = cx.new(EditorView::new);
         let events = channels.events.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -100,6 +124,11 @@ impl DictationView {
             state: UiState::default(),
             editor,
             commands: channels.commands,
+            cuda: channels.cuda,
+            clipboard: clipboard(),
+            notifier: notifier(),
+            history_id: None,
+            copy_feedback: None,
             _events: task,
         }
     }
@@ -107,10 +136,18 @@ impl DictationView {
     fn on_event(&mut self, event: DriverEvent, cx: &mut Context<Self>) {
         match event {
             DriverEvent::State(state) => {
+                let leaves_ready = matches!(self.state.dictation, DictationState::Ready { .. });
+                let leaves_history = self.state.history_editing;
+                if (leaves_ready || leaves_history)
+                    && !matches!(state, DictationState::Ready { .. })
+                {
+                    self.save_current_edit(cx);
+                }
                 if matches!(state, DictationState::Recording) {
                     self.state.elapsed = std::time::Duration::ZERO;
                     self.state.level = 0.0;
                     self.state.transcript_open = false;
+                    self.state.history_editing = false;
                 }
                 if let DictationState::Ready { text } = &state {
                     self.editor.update(cx, |editor, cx| {
@@ -119,6 +156,19 @@ impl DictationView {
                             cx.notify();
                         }
                     });
+                    self.state.history_editing = false;
+                    self.history_id = None;
+                    self.state.copied = false;
+                    if !text.is_empty() {
+                        // S10: announce the result even when the window is hidden.
+                        self.notifier.transcript_ready(text.clone());
+                        // S11: optional automatic copy.
+                        if self.state.settings.auto_copy
+                            && let Err(err) = self.clipboard.set_text(text)
+                        {
+                            warn!(error = %err, "no se pudo copiar automáticamente");
+                        }
+                    }
                 }
                 self.state.dictation = state;
                 self.state.notice = None;
@@ -129,7 +179,12 @@ impl DictationView {
             }
             DriverEvent::Model(status) => self.state.model = status,
             DriverEvent::Notice(message) => self.state.notice = Some(message),
+            DriverEvent::History(items) => self.state.history = items,
+            DriverEvent::HistorySaved(id) => self.history_id = Some(id),
+            DriverEvent::Devices(devices) => self.state.devices = devices,
+            DriverEvent::Settings(settings) => self.state.settings = settings,
             DriverEvent::Stopped => {
+                self.save_current_edit(cx);
                 cx.quit();
                 return;
             }
@@ -154,7 +209,14 @@ impl DictationView {
     }
 
     fn toggle_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.transcript_open {
+            self.save_current_edit(cx);
+        }
         self.state.transcript_open = !self.state.transcript_open;
+        if !self.state.transcript_open {
+            self.state.history_editing = false;
+            self.history_id = None;
+        }
         info!(open = self.state.transcript_open, "panel de transcripción");
         if self.state.transcript_open {
             let focus = self.editor.read(cx).focus_handle.clone();
@@ -163,15 +225,103 @@ impl DictationView {
         cx.notify();
     }
 
-    /// S9's "Copiado ✓" feedback belongs to T5; this copies the edited text.
+    fn toggle_settings(&mut self) {
+        self.state.settings_open = !self.state.settings_open;
+        if self.state.settings_open {
+            let _ = self.commands.send(DriverCommand::LoadDevices);
+        }
+        info!(open = self.state.settings_open, "panel de ajustes");
+    }
+
+    fn toggle_history(&mut self) {
+        self.state.history_open = !self.state.history_open;
+        if self.state.history_open {
+            let _ = self.commands.send(DriverCommand::LoadHistory);
+        }
+        info!(open = self.state.history_open, "panel de historial");
+    }
+
+    fn apply_settings(&mut self, value: SettingsValue) {
+        let command = match value {
+            SettingsValue::AutoCopy(enabled) => DriverCommand::SetAutoCopy(enabled),
+            SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
+            SettingsValue::Acceleration(acceleration) => DriverCommand::SetAcceleration(acceleration),
+        };
+        info!(?command, "cambio de ajustes");
+        let _ = self.commands.send(command);
+    }
+
+    /// S12: writes the editor text back to the current history entry.
+    fn save_current_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.history_id else {
+            return;
+        };
+        let text = self.editor.read(cx).editor.text().to_string();
+        let _ = self
+            .commands
+            .send(DriverCommand::SaveHistoryText { id, text });
+    }
+
+    /// S9: copies the edited text and shows "Copiado ✓" for ~2 s.
     fn copy(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).editor.text().to_string();
         info!(
             chars = text.chars().count(),
             "copiando la transcripción editada"
         );
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        // TODO(T5): show "Copiado ✓" for ~2 s and write to the history.
+        match self.clipboard.set_text(&text) {
+            Ok(()) => self.show_copy_feedback(cx),
+            Err(err) => {
+                warn!(error = %err, "no se pudo copiar");
+                self.state.notice = Some(err);
+            }
+        }
+        self.save_current_edit(cx);
+    }
+
+    fn copy_history_entry(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
+            return;
+        };
+        let text = item.text.clone();
+        match self.clipboard.set_text(&text) {
+            Ok(()) => self.show_copy_feedback(cx),
+            Err(err) => {
+                warn!(error = %err, "no se pudo copiar la entrada del historial");
+                self.state.notice = Some(err);
+            }
+        }
+    }
+
+    fn view_history_entry(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep the edits of the entry that was open before switching (S12).
+        self.save_current_edit(cx);
+        let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
+            return;
+        };
+        let text = item.text.clone();
+        self.editor.update(cx, |editor, cx| {
+            editor.editor.set_text(text);
+            cx.notify();
+        });
+        self.history_id = Some(id);
+        self.state.transcript_open = true;
+        self.state.history_editing = true;
+        let focus = self.editor.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Starts the single 2 s timer; no continuous redraws (S9).
+    fn show_copy_feedback(&mut self, cx: &mut Context<Self>) {
+        self.state.copied = true;
+        self.copy_feedback = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPY_FEEDBACK).await;
+            let _ = this.update(cx, |view, cx| {
+                view.state.copied = false;
+                cx.notify();
+            });
+        }));
     }
 
     fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -182,6 +332,8 @@ impl DictationView {
             Action::DownloadModels => self.download_models(),
             Action::ShowTranscript | Action::HideTranscript => self.toggle_transcript(window, cx),
             Action::Copy => self.copy(cx),
+            Action::ToggleSettings => self.toggle_settings(),
+            Action::ToggleHistory => self.toggle_history(),
         }
     }
 }
@@ -194,7 +346,7 @@ impl Render for DictationView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .p_6()
             .bg(rgb(0x1e1f22))
             .text_color(rgb(0xe6e6e6))
@@ -239,6 +391,12 @@ impl Render for DictationView {
 
         root = root.child(self.actions(&view, cx));
 
+        if self.state.settings_open {
+            root = root.child(self.settings_panel(cx));
+        }
+        if self.state.history_open {
+            root = root.child(self.history_panel(cx));
+        }
         if view.transcript_visible {
             root = root.child(self.transcript_panel(cx));
         }
@@ -357,36 +515,163 @@ impl DictationView {
         let mut row = div().flex().flex_row().flex_wrap().gap_3();
         for action in &view.actions {
             let (label, background) = match action {
-                Action::Grab => ("Grabar", rgb(0x2f7d46)),
-                Action::Stop => ("Detener", rgb(0xb3261e)),
-                Action::ShowTranscript => ("Ver transcripción", rgb(0x33363b)),
-                Action::HideTranscript => ("Ocultar transcripción", rgb(0x33363b)),
-                Action::Copy => ("Copiar", rgb(0x33363b)),
-                Action::Retry => ("Reintentar", rgb(0x33363b)),
-                Action::Dismiss => ("Entendido", rgb(0x33363b)),
-                Action::DownloadModels => ("Descargar modelos", rgb(0x8a6d1a)),
+                Action::Grab => ("Grabar".to_string(), rgb(0x2f7d46)),
+                Action::Stop => ("Detener".to_string(), rgb(0xb3261e)),
+                Action::ShowTranscript => ("Ver transcripción".to_string(), rgb(0x33363b)),
+                Action::HideTranscript => ("Ocultar transcripción".to_string(), rgb(0x33363b)),
+                Action::Copy => (
+                    view.copy_label
+                        .clone()
+                        .unwrap_or_else(|| "Copiar".to_string()),
+                    rgb(0x33363b),
+                ),
+                Action::Retry => ("Reintentar".to_string(), rgb(0x33363b)),
+                Action::Dismiss => ("Entendido".to_string(), rgb(0x33363b)),
+                Action::DownloadModels => ("Descargar modelos".to_string(), rgb(0x8a6d1a)),
+                Action::ToggleSettings => ("Ajustes".to_string(), rgb(0x2b2d31)),
+                Action::ToggleHistory => ("Historial".to_string(), rgb(0x2b2d31)),
             };
             let action = *action;
-            row = row.child(
-                div()
-                    .id(format!("accion-{action:?}"))
-                    .px_4()
-                    .py_2()
-                    .rounded_md()
-                    .bg(background)
-                    .text_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.85))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseUpEvent, window, cx| {
-                            this.perform(action, window, cx);
-                        }),
-                    )
-                    .child(label),
-            );
+            row = row.child(button(
+                format!("accion-{action:?}"),
+                label,
+                background,
+                cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                    this.perform(action, window, cx);
+                }),
+            ));
         }
         row
+    }
+
+    fn settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = settings_view(&self.state.settings, self.cuda, &self.state.devices);
+        let mut panel = div()
+            .id("settings-panel")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x44474d))
+            .bg(rgb(0x24262a))
+            .p_4()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xb8b8b8))
+                    .child("Ajustes"),
+            );
+        if view.microphone_missing {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xf5d36b))
+                    .child("El micrófono elegido no está conectado; se usará el del sistema."),
+            );
+        }
+        for (row_index, row) in view.rows.into_iter().enumerate() {
+            let mut choices = div().flex().flex_row().flex_wrap().gap_2();
+            for choice in row.choices {
+                let selected = choice.selected;
+                let value = choice.value;
+                choices = choices.child(button(
+                    format!("ajuste-{row_index}-{}", choice.label),
+                    choice.label,
+                    if selected {
+                        rgb(0x2f7d46)
+                    } else {
+                        rgb(0x33363b)
+                    },
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.apply_settings(value.clone());
+                        cx.notify();
+                    }),
+                ));
+            }
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(div().child(row.label))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0x8ab4f8))
+                                    .child(row.value),
+                            ),
+                    )
+                    .child(choices),
+            );
+        }
+        panel
+    }
+
+    fn history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = history_view(true, &self.state.history);
+        let mut panel = div()
+            .id("history-panel")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x44474d))
+            .bg(rgb(0x24262a))
+            .p_4()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xb8b8b8))
+                    .child("Historial (más reciente primero)"),
+            );
+        if view.rows.is_empty() {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0x8a8a8a))
+                    .child("Todavía no hay dictados guardados."),
+            );
+            return panel;
+        }
+        for row in view.rows {
+            let id = row.id;
+            let row_element = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .text_sm()
+                .child(div().w(px(120.)).font_family("monospace").child(row.date))
+                .child(div().w(px(48.)).child(row.duration))
+                .child(div().flex_1().child(row.preview))
+                .child(button(
+                    format!("historial-ver-{id}"),
+                    "Ver".to_string(),
+                    rgb(0x33363b),
+                    cx.listener(move |this, _: &MouseUpEvent, window, cx| {
+                        this.view_history_entry(id, window, cx);
+                    }),
+                ))
+                .child(button(
+                    format!("historial-copiar-{id}"),
+                    "Copiar".to_string(),
+                    rgb(0x33363b),
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.copy_history_entry(id, cx);
+                        cx.notify();
+                    }),
+                ));
+            panel = panel.child(row_element);
+        }
+        panel
     }
 
     fn transcript_panel(&self, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -415,6 +700,26 @@ impl DictationView {
                     .child(self.editor.clone()),
             )
     }
+}
+
+/// Small flat button used by the settings and history panels.
+fn button(
+    id: String,
+    label: String,
+    background: gpui::Rgba,
+    on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .bg(background)
+        .text_color(rgb(0xffffff))
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .on_mouse_up(MouseButton::Left, on_click)
+        .child(label)
 }
 
 /// Minimal multiline editor on plain gpui (gpui-component is incompatible).

@@ -37,6 +37,8 @@ pub fn run() -> Result<()> {
     let outcome = eco_ui::run(eco_ui::UiChannels {
         events: event_rx,
         commands: commands.clone(),
+        // S20: the Aceleración row only exists in CUDA builds.
+        cuda: cfg!(feature = "cuda"),
     });
 
     // Close the window first, then stop the driver (it saves an open recording).

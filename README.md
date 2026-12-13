@@ -12,7 +12,7 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 | b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ✅ |
 | c | IPC y `eco toggle-dictado` | ✅ |
 | d | UI en GPUI (Grabando / Transcribiendo / Listo) | ✅ |
-| e | Portapapeles, notificación, historial y ajustes | ⏳ |
+| e | Portapapeles, notificación, historial y ajustes | ✅ |
 
 ## Arquitectura
 
@@ -23,7 +23,8 @@ crates/
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
 ├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
 ├── ipc       Socket Unix (modo 0600), protocolo versionado y cliente/servidor de instancia única
-├── ui        Ventana GPUI (presentador, editor multilínea, estados de S7)
+├── history   Historial de dictados en SQLite (`history.sqlite3`), migraciones y texto editable
+├── ui        Ventana GPUI (presentador, editor multilínea, estados de S7, ajustes)
 └── app       Binario `eco` (CLI y ventana) + driver de dictado compartido con `eco serve`
 ```
 
@@ -77,6 +78,24 @@ Sin PipeWire se puede compilar con ALSA, que igual llega a PipeWire a través de
 cargo build -p eco --no-default-features
 ```
 
+### GPU (opcional)
+
+La compilación normal usa CPU. Con una GPU NVIDIA:
+
+```bash
+cargo build --release -p eco --features cuda
+```
+
+En esa compilación la ventana muestra **Ajustes → Aceleración**:
+
+- **Automática** (por defecto): intenta la GPU y, si no puede inicializarla, sigue en CPU mostrando
+  el aviso «No se pudo iniciar la GPU; se usa la CPU.».
+- **CPU**: siempre CPU.
+- **GPU**: solo GPU; si el modelo o el driver fallan, el error se muestra en español.
+
+Cambiar la aceleración descarga el modelo de memoria y lo vuelve a cargar en segundo plano, sin
+bloquear la ventana. Sin la feature `cuda` la fila no aparece y el modelo corre en CPU.
+
 ## Uso (ventana)
 
 ```bash
@@ -92,7 +111,16 @@ La ventana muestra:
 - **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
 - **Listo ✓**: check, **Ver transcripción** y **Copiar**. El panel de transcripción es un editor
   multilínea para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V);
-  lo editado es lo que copia el botón.
+  lo editado es lo que copia el botón y queda guardado en el historial.
+- **Copiar** deja el texto en el portapapeles (funciona en Wayland con `wayland-data-control`) y el
+  botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
+- **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
+  ventana está tapada o en otra pantalla del escritorio.
+- **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
+  corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada.
+- **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
+  (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire) y, en compilaciones
+  con `cuda`, «Aceleración: Automática / CPU / GPU».
 - **Cargando modelo…** si transcribís antes de que termine la carga en segundo plano.
 - Si faltan los modelos, ofrece **Descargar modelos** con barra de progreso y verificación SHA-256.
 - Los errores (sin micrófono, sin modelo, permiso denegado, disco lleno) se muestran en español con
@@ -177,6 +205,38 @@ y copiar el texto.
 4. Ctrl+C y reproducí el archivo con `pw-play reconexion.wav`: está todo, incluido lo grabado antes de la
    desconexión.
 
+## Historial, ajustes y notificación
+
+- El historial vive en `~/.local/share/eco/history.sqlite3` (SQLite con tabla `schema_version`). Cada
+  dictado guarda fecha, duración, ruta del WAV y el texto; las correcciones del editor se escriben de
+  vuelta en la misma entrada (sin duplicarla). La lista muestra lo más reciente primero.
+- Los ajustes viven en `~/.config/eco/settings.json` (JSON). Si el archivo falta se usan los valores
+  predeterminados; si está corrupto, Eco avisa en la ventana y sigue con los predeterminados en vez de
+  fallar.
+- La notificación usa el demonio de notificaciones del escritorio (GNOME lo trae). Sin demonio, la
+  transcripción funciona igual y solo queda un aviso en `serve.log`.
+- El portapapeles y las notificaciones están detrás de dos traits pequeños (`platform::Clipboard` y
+  `platform::Notifier`) para que el futuro port a Windows agregue su implementación sin tocar el
+  presentador ni el driver (S17).
+
+## Checklist de aceptación (S19)
+
+Probalo a mano, en orden:
+
+1. Con la ventana abierta, pulsá tu atajo (`eco toggle-dictado`): aparece «Grabando» con cronómetro y
+   medidor.
+2. Hablá unos 2 minutos **con pausas largas**; el cronómetro sigue y la grabación nunca se detiene.
+3. Volvé a pulsar el atajo: pasa a «Transcribiendo» con porcentaje y, en segundos, a «Listo» con el
+   check y la notificación «Transcripción lista».
+4. Abrí **Ver transcripción**, corregí una palabra y pulsá **Copiar**: el botón dice «Copiado ✓» y el
+   texto corregido queda en el portapapeles.
+5. Abrí **Historial**: el dictado aparece primero, con fecha, duración y el texto corregido; **Ver** lo
+   reabre y **Copiar** lo copia.
+6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar» y repetí un dictado corto: el texto
+   queda copiado sin pulsar nada.
+7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
+   en segundo plano sin congelar la ventana.
+
 ## Datos
 
 | Qué | Dónde |
@@ -187,6 +247,22 @@ y copiar el texto.
 | Ajustes | `~/.config/eco/settings.json` |
 | Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` (permisos `0600`) |
 | Registro de la instancia lanzada por el atajo | `~/.local/share/eco/serve.log` |
+
+## Licencia
+
+## Problemas comunes
+
+- **`pkg-config` de Homebrew**: si `which pkg-config` apunta a `/home/linuxbrew/...`, las librerías de
+  apt no se ven; compilá con `export PKG_CONFIG=/usr/bin/pkg-config` (en Bash y en Fish:
+  `set -x PKG_CONFIG /usr/bin/pkg-config`).
+- **El repo no compila con otro Rust**: `rust-toolchain.toml` fija 1.100.1; si ves errores de la
+  biblioteca estándar, corré `rustup show` y dejá que rustup instale el toolchain del repo.
+- **No aparece la notificación**: revisá que el demonio de notificaciones del escritorio esté activo
+  (en GNOME, `gnome-shell` lo provee) y mirá `~/.local/share/eco/serve.log`.
+- **Copiar no funciona en Wayland**: es necesario el protocolo `wlr-data-control`, que GNOME y KDE
+  ofrecen; la feature `wayland-data-control` de `arboard` ya viene activada en el repo.
+- **No aparece la GPU en Ajustes**: compilaste sin `--features cuda` (o falta `nvidia-cuda-toolkit`);
+  el binario normal es solo CPU.
 
 ## Licencia
 

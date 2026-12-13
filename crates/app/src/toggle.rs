@@ -105,11 +105,27 @@ fn spawn(exe: &Path, paths: &AppPaths, via_setsid: bool) -> std::io::Result<Chil
         .spawn()
 }
 
+/// Opens the log file; it contains transcripts, so it is private to the user
+/// (mode `0600`, L14a). `create` applies the mode only on the first creation;
+/// an existing file is tightened too.
 fn open_log(path: &Path) -> std::io::Result<File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    OpenOptions::new().create(true).append(true).open(path)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 fn report(reply: Reply) -> Result<()> {

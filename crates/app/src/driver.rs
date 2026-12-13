@@ -12,11 +12,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use eco_capture::{CaptureError, DeviceChoice, MicSource, Recorder, RecorderEvent};
-use eco_core::{
-    AppPaths, DictationState, DriverCommand, DriverEvent, DriverMode, Effect, Input, ModelStatus,
-    Session, Snapshot, UserError,
+use eco_capture::{
+    CaptureError, DeviceChoice, MicSource, Recorder, RecorderEvent, list_input_devices,
 };
+use eco_core::{
+    AppPaths, BackendChoice, DictationState, DriverCommand, DriverEvent, DriverMode,
+    Effect, Input, MicrophoneInfo, ModelStatus, Session, Settings, Snapshot, UserError,
+    plan_backends,
+};
+use eco_history::{History, NewEntry};
 use eco_ipc::{Reply, Request};
 use eco_transcribe::models::{
     self, DownloadProgress, ModelError, REQUIRED_MODELS, SILERO_VAD, WHISPER_LARGE_V3_TURBO,
@@ -38,6 +42,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 enum Worker {
     Input(Input),
     Status(ModelStatus),
+    Notice(String),
     Loaded,
     LoadFailed(UserError),
     Downloaded,
@@ -52,10 +57,22 @@ pub fn spawn(
     events: Sender<DriverEvent>,
     mode: DriverMode,
 ) -> Result<JoinHandle<()>> {
+    let loaded = Settings::load(&paths.settings_file);
+    if let Some(notice) = &loaded.notice {
+        let _ = events.send(DriverEvent::Notice(notice.clone()));
+    }
+    let _ = events.send(DriverEvent::Settings(loaded.settings.clone()));
     let (workers, worker_rx) = flume::unbounded();
     thread::Builder::new()
         .name("eco-dictation".into())
         .spawn(move || {
+            let history = match History::open(&paths.history_db) {
+                Ok(history) => Some(history),
+                Err(err) => {
+                    warn!(error = %err, "no se pudo abrir el historial");
+                    None
+                }
+            };
             Driver {
                 session: Session::new(),
                 paths,
@@ -67,10 +84,13 @@ pub fn spawn(
                 loading: Arc::new(AtomicBool::new(false)),
                 downloading: Arc::new(AtomicBool::new(false)),
                 model_status: ModelStatus::Checking,
+                settings: loaded.settings,
+                history,
                 recorder: None,
                 recorder_events: None,
                 last_audio: None,
-                backend: Backend::preferred(),
+                last_duration: None,
+                reload_model: false,
                 mode,
                 recording_started: None,
                 last_tick: Instant::now(),
@@ -144,10 +164,13 @@ struct Driver {
     loading: Arc<AtomicBool>,
     downloading: Arc<AtomicBool>,
     model_status: ModelStatus,
+    settings: Settings,
+    history: Option<History>,
     recorder: Option<Recorder>,
     recorder_events: Option<Receiver<RecorderEvent>>,
     last_audio: Option<PathBuf>,
-    backend: Backend,
+    last_duration: Option<Duration>,
+    reload_model: bool,
     mode: DriverMode,
     recording_started: Option<Instant>,
     last_tick: Instant,
@@ -189,8 +212,102 @@ impl Driver {
                 let _ = self.events.send(DriverEvent::Stopped);
                 return true;
             }
+            DriverCommand::SetAutoCopy(enabled) => {
+                self.update_settings(|settings| settings.auto_copy = enabled);
+            }
+            DriverCommand::SetMicrophone(id) => {
+                self.update_settings(|settings| settings.microphone = id);
+            }
+            DriverCommand::SetAcceleration(acceleration) => {
+                if self.settings.acceleration == acceleration {
+                    return false;
+                }
+                self.update_settings(|settings| settings.acceleration = acceleration);
+                self.reload_model = true;
+            }
+            DriverCommand::SaveHistoryText { id, text } => self.save_history_text(id, &text),
+            DriverCommand::LoadHistory => self.send_history(),
+            DriverCommand::LoadDevices => self.send_devices(),
         }
         false
+    }
+
+    /// Applies a settings change, persists it and tells the UI (S11/S13/S20).
+    fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        if let Err(err) = self.settings.save(&self.paths.settings_file) {
+            warn!(error = %err, "no se pudieron guardar los ajustes");
+            let _ = self.events.send(DriverEvent::Notice(err.to_string()));
+        }
+        let _ = self
+            .events
+            .send(DriverEvent::Settings(self.settings.clone()));
+    }
+
+    fn save_history_text(&mut self, id: i64, text: &str) {
+        let Some(history) = &self.history else {
+            self.warn_history_unavailable();
+            return;
+        };
+        match history.update_text(id, text) {
+            Ok(true) => {}
+            Ok(false) => warn!(id, "la entrada del historial ya no existe"),
+            Err(err) => {
+                warn!(id, error = %err, "no se pudo actualizar el historial");
+                let _ = self.events.send(DriverEvent::Notice(
+                    "No se pudo actualizar el historial.".into(),
+                ));
+            }
+        }
+    }
+
+    fn warn_history_unavailable(&self) {
+        warn!("el historial no está disponible");
+        let _ = self.events.send(DriverEvent::Notice(
+            "El historial no está disponible; el dictado no quedó guardado.".into(),
+        ));
+    }
+
+    /// Sends the full history, newest first (S12).
+    fn send_history(&mut self) {
+        let Some(history) = &self.history else {
+            let _ = self.events.send(DriverEvent::History(Vec::new()));
+            return;
+        };
+        match history.list() {
+            Ok(items) => {
+                let _ = self.events.send(DriverEvent::History(items));
+            }
+            Err(err) => {
+                warn!(error = %err, "no se pudo leer el historial");
+                let _ = self
+                    .events
+                    .send(DriverEvent::Notice("No se pudo leer el historial.".into()));
+            }
+        }
+    }
+
+    /// S13: lists the microphones the selector can offer (sinks filtered out).
+    fn send_devices(&mut self) {
+        match list_input_devices() {
+            Ok(devices) => {
+                let devices = devices
+                    .into_iter()
+                    .map(|device| MicrophoneInfo {
+                        id: device.id,
+                        name: device.name,
+                        is_default: device.is_default,
+                    })
+                    .collect();
+                let _ = self.events.send(DriverEvent::Devices(devices));
+            }
+            Err(err) => {
+                warn!(error = %err, "no se pudieron listar los micrófonos");
+                let _ = self
+                    .events
+                    .send(DriverEvent::Notice(err.to_string()));
+            }
+        }
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -206,9 +323,19 @@ impl Driver {
             match message {
                 Worker::Input(input) => self.apply(input),
                 Worker::Status(status) => self.set_model_status(status),
+                Worker::Notice(notice) => {
+                    let _ = self.events.send(DriverEvent::Notice(notice));
+                }
                 Worker::Loaded => {
-                    self.set_model_status(ModelStatus::Ready);
-                    self.apply(Input::ModelLoaded);
+                    if self.reload_model {
+                        // A newer acceleration setting arrived meanwhile.
+                        self.reload_model = false;
+                        *model_slot(&self.model) = None;
+                        self.start_model_load();
+                    } else {
+                        self.set_model_status(ModelStatus::Ready);
+                        self.apply(Input::ModelLoaded);
+                    }
                 }
                 Worker::LoadFailed(error) => self.handle_model_failure(error),
                 Worker::Downloaded => {
@@ -222,6 +349,25 @@ impl Driver {
                 }
             }
         }
+        self.try_reload_model();
+    }
+
+    /// S20: drops the loaded model and loads it again with the new backend.
+    fn try_reload_model(&mut self) {
+        if !self.reload_model || self.loading.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.downloading.load(Ordering::SeqCst) {
+            return;
+        }
+        if model_slot(&self.model).is_none() {
+            // Still in use by a transcription worker; retried when it returns.
+            return;
+        }
+        self.reload_model = false;
+        *model_slot(&self.model) = None;
+        info!("recargando el modelo con la nueva aceleración");
+        self.start_model_load();
     }
 
     /// Feeds the state machine and executes its effects.
@@ -275,7 +421,7 @@ impl Driver {
                     .events
                     .send(DriverEvent::Notice(notice.message().to_string()));
             }
-            Effect::TranscriptionReady => self.announce_transcript(),
+            Effect::TranscriptionReady => self.on_transcription_ready(),
         }
     }
 
@@ -286,11 +432,14 @@ impl Driver {
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
         let path = self.paths.new_recording_path(&stamp);
         let (events_tx, events_rx) = flume::unbounded();
-        match Recorder::start(
-            Box::new(MicSource::new(DeviceChoice::SystemDefault)),
-            &path,
-            events_tx,
-        ) {
+        // S13: the chosen microphone applies to the next recording; the system
+        // default is the fallback when the chosen one is unplugged.
+        let choice = self
+            .settings
+            .microphone
+            .clone()
+            .map_or(DeviceChoice::SystemDefault, DeviceChoice::Id);
+        match Recorder::start(Box::new(MicSource::new(choice)), &path, events_tx) {
             Ok(recorder) => {
                 info!(
                     device = recorder.device_name(),
@@ -328,6 +477,7 @@ impl Driver {
                     reconnections = summary.reconnections,
                     "grabación guardada"
                 );
+                self.last_duration = Some(summary.duration);
                 self.last_audio = Some(summary.path);
                 if let Some(err) = summary.error {
                     self.apply(Input::Failed {
@@ -406,6 +556,8 @@ impl Driver {
             self.set_model_status(ModelStatus::Missing);
             return;
         }
+        // Any pending reload is satisfied by this load (it uses the current setting).
+        self.reload_model = false;
         self.spawn_model_loader();
     }
 
@@ -464,22 +616,51 @@ impl Driver {
         let model = Arc::clone(&self.model);
         let workers = self.workers.clone();
         let loading = Arc::clone(&self.loading);
-        let backend = self.backend;
+        // S20: Automatic tries the GPU and falls back to the CPU with a notice;
+        // explicit CPU/GPU choices are honored as-is.
+        let plan = plan_backends(self.settings.acceleration, cfg!(feature = "cuda"));
         let spawned = thread::Builder::new()
             .name("eco-model".into())
             .spawn(move || {
-                info!("Cargando modelo… ({backend:?})");
-                let result = Transcriber::load(&whisper, &vad, backend);
+                // A GPU-only request in a build without CUDA never runs a GPU
+                // attempt, but the user still needs to see why (S20/S14).
+                if !plan.has_fallback()
+                    && let Some(notice) = &plan.fallback_notice
+                {
+                    let _ = workers.send(Worker::Notice(notice.clone()));
+                }
+                let mut last_error = None;
+                for (index, choice) in plan.order.iter().enumerate() {
+                    let backend = match choice {
+                        BackendChoice::Cpu => Backend::Cpu,
+                        BackendChoice::Gpu => Backend::Gpu,
+                    };
+                    info!("Cargando modelo… ({backend:?})");
+                    match Transcriber::load(&whisper, &vad, backend) {
+                        Ok(transcriber) => {
+                            *model_slot(&model) = Some(transcriber);
+                            loading.store(false, Ordering::SeqCst);
+                            let _ = workers.send(Worker::Loaded);
+                            return;
+                        }
+                        Err(err) => {
+                            warn!(error = %err, ?backend, "no se pudo cargar el modelo");
+                            last_error = Some(transcribe_user_error(&err));
+                            if index + 1 < plan.order.len()
+                                && let Some(notice) = &plan.fallback_notice
+                            {
+                                let _ = workers.send(Worker::Notice(notice.clone()));
+                            }
+                        }
+                    }
+                }
                 loading.store(false, Ordering::SeqCst);
-                match result {
-                    Ok(transcriber) => {
-                        *model_slot(&model) = Some(transcriber);
-                        let _ = workers.send(Worker::Loaded);
-                    }
-                    Err(err) => {
-                        warn!(error = %err, "no se pudo cargar el modelo");
-                        let _ = workers.send(Worker::LoadFailed(transcribe_user_error(&err)));
-                    }
+                if let Some(error) = last_error {
+                    let _ = workers.send(Worker::LoadFailed(error));
+                } else {
+                    let _ = workers.send(Worker::LoadFailed(UserError::ModelLoad(
+                        "no se eligió ningún backend".into(),
+                    )));
                 }
             });
         if let Err(err) = spawned {
@@ -549,6 +730,47 @@ impl Driver {
             elapsed,
             level: recorder.level(),
         });
+    }
+
+    /// S12/S15: stores the dictation in the history and lets the headless
+    /// instance print it. Nothing here stops a recording on silence (S2).
+    fn on_transcription_ready(&mut self) {
+        self.save_history();
+        self.announce_transcript();
+    }
+
+    fn save_history(&mut self) {
+        let text = match self.session.state() {
+            DictationState::Ready { text } => text.clone(),
+            _ => return,
+        };
+        let Some(audio_path) = self.last_audio.clone() else {
+            warn!("no hay grabación para guardar en el historial");
+            return;
+        };
+        let entry = NewEntry {
+            created_at: chrono::Local::now().to_rfc3339(),
+            duration: self.last_duration.unwrap_or_default(),
+            audio_path,
+            text,
+        };
+        let Some(history) = &self.history else {
+            self.warn_history_unavailable();
+            return;
+        };
+        match history.insert(&entry) {
+            Ok(id) => {
+                info!(id, "dictado guardado en el historial");
+                let _ = self.events.send(DriverEvent::HistorySaved(id));
+                self.send_history();
+            }
+            Err(err) => {
+                warn!(error = %err, "no se pudo guardar el dictado en el historial");
+                let _ = self.events.send(DriverEvent::Notice(
+                    "No se pudo guardar el dictado en el historial.".into(),
+                ));
+            }
+        }
     }
 
     /// S2/S15: the headless instance prints the transcript; nothing stops a
