@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::error::UserError;
 use crate::session::DictationState;
-use crate::settings::{Acceleration, Settings};
+use crate::settings::{Acceleration, Language, Settings};
 
 /// State of the transcription models, shown by the UI and used to decide
 /// whether a dictation can be transcribed yet.
@@ -98,6 +98,8 @@ pub enum DriverCommand {
     SetMicrophone(Option<String>),
     /// S20: change the Whisper backend and reload the model in the background.
     SetAcceleration(Acceleration),
+    /// Change the dictation language; applies from the next transcription.
+    SetLanguage(Language),
     /// S12: store the edited text of a history entry.
     SaveHistoryText { id: i64, text: String },
     /// S12: ask for the history list (answered with [`DriverEvent::History`]).

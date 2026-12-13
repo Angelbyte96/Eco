@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use eco_core::{
-    Acceleration, DictationState, HistoryItem, MicrophoneInfo, ModelStatus, Settings, UserError,
+    Acceleration, DictationState, Language, HistoryItem, MicrophoneInfo, ModelStatus, Settings, UserError,
 };
 
 /// A button the user can press.
@@ -253,6 +253,7 @@ pub enum SettingsValue {
     AutoCopy(bool),
     Microphone(Option<String>),
     Acceleration(Acceleration),
+    Language(Language),
 }
 
 /// One selectable option inside a settings row.
@@ -332,6 +333,19 @@ pub fn settings_view(settings: &Settings, cuda: bool, devices: &[MicrophoneInfo]
         label: "Micrófono".into(),
         value: selected_name,
         choices: microphone_choices,
+    });
+
+    rows.push(SettingsRow {
+        label: "Idioma".into(),
+        value: settings.language.label().into(),
+        choices: Language::ALL
+            .iter()
+            .map(|language| SettingsChoice {
+                label: language.label().into(),
+                value: SettingsValue::Language(*language),
+                selected: settings.language == *language,
+            })
+            .collect(),
     });
 
     if cuda {
@@ -742,7 +756,7 @@ mod tests {
         let settings = Settings::default();
         let without = settings_view(&settings, false, &[]);
         assert!(!without.rows.iter().any(|row| row.label == "Aceleración"));
-        assert_eq!(without.rows.len(), 2);
+        assert_eq!(without.rows.len(), 3);
 
         let with = settings_view(&settings, true, &[]);
         let acceleration = with
@@ -760,6 +774,28 @@ mod tests {
             vec!["Automática", "CPU", "GPU"]
         );
         assert!(acceleration.choices[0].selected);
+    }
+
+    #[test]
+    fn settings_offer_the_language_with_spanish_selected() {
+        for cuda in [false, true] {
+            let view = settings_view(&Settings::default(), cuda, &[]);
+            let language = view
+                .rows
+                .iter()
+                .find(|row| row.label == "Idioma")
+                .expect("fila de idioma");
+            assert_eq!(language.value, "Español");
+            assert_eq!(
+                language
+                    .choices
+                    .iter()
+                    .map(|choice| (choice.label.as_str(), choice.selected))
+                    .collect::<Vec<_>>(),
+                vec![("Español", true), ("Inglés", false), ("Automático", false)]
+            );
+            assert_eq!(language.choices[2].value, SettingsValue::Language(Language::Automatic));
+        }
     }
 
     #[test]

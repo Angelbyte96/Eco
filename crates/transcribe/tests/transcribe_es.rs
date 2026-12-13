@@ -63,7 +63,7 @@ fn transcribes_spanish_sample_with_long_pause() {
     samples.extend_from_slice(&speech[half..]);
 
     let transcript = transcriber
-        .transcribe(&samples, &CancelToken::default(), |_| {})
+        .transcribe(&samples, Some("es"), &CancelToken::default(), |_| {})
         .expect("transcribe");
     let text = normalize(&transcript.text);
     println!("transcripción: {}", transcript.text);
@@ -118,7 +118,7 @@ fn long_dictation_does_not_repeat_sentences() {
     );
 
     let transcript = transcriber
-        .transcribe(&samples, &CancelToken::default(), |_| {})
+        .transcribe(&samples, Some("es"), &CancelToken::default(), |_| {})
         .expect("transcribe");
     println!("transcripción: {}", transcript.text);
     let text = normalize(&transcript.text);
@@ -149,4 +149,35 @@ fn long_dictation_does_not_repeat_sentences() {
             "«{opening}» se dijo {spoken} veces pero aparece {heard}: «{text}»"
         );
     }
+}
+
+/// "Automático": with no language forced, Whisper detects Spanish on its own
+/// and writes the sample in Spanish, not translated.
+#[test]
+#[ignore = "requiere los modelos descargados (eco models download)"]
+fn automatic_language_detects_spanish() {
+    let dir = models_dir();
+    let mut transcriber = Transcriber::load(
+        &models::model_path(&dir, &WHISPER_LARGE_V3_TURBO),
+        &models::model_path(&dir, &SILERO_VAD),
+        Backend::preferred(),
+    )
+    .expect("load models");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/es-muestra.wav");
+    let samples = audio::load_for_whisper(&fixture).expect("load fixture");
+
+    let transcript = transcriber
+        .transcribe(&samples, None, &CancelToken::default(), |_| {})
+        .expect("transcribe");
+    let text = normalize(&transcript.text);
+    println!("transcripción (automático): {}", transcript.text);
+
+    let expected = normalize(include_str!("fixtures/es-muestra.txt"));
+    let expected_words: Vec<&str> = expected.split_whitespace().collect();
+    let hits = expected_words.iter().filter(|w| text.contains(**w)).count();
+    assert!(
+        hits * 10 >= expected_words.len() * 8,
+        "se reconocieron {hits}/{} palabras: «{text}»",
+        expected_words.len()
+    );
 }

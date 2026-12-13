@@ -119,8 +119,12 @@ La ventana muestra:
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
   corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada.
 - **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
-  (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire) y, en compilaciones
-  con `cuda`, «Aceleración: Automática / CPU / GPU».
+  (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire), «Idioma: Español /
+  Inglés / Automático» (por defecto, Español) y, en compilaciones con `cuda`, «Aceleración:
+  Automática / CPU / GPU».
+- **Idioma**: forzar un idioma hace que Whisper escriba (o traduzca) todo en ese idioma. Para un
+  dictado que mezcla español e inglés usá **Automático**: Whisper detecta el idioma de cada tramo
+  de hasta 25 s. El cambio aplica desde la próxima transcripción, sin recargar el modelo.
 - **Cargando modelo…** si transcribís antes de que termine la carga en segundo plano.
 - Si faltan los modelos, ofrece **Descargar modelos** con barra de progreso y verificación SHA-256.
 - Los errores (sin micrófono, sin modelo, permiso denegado, disco lleno) se muestran en español con
@@ -146,12 +150,13 @@ Mientras graba, muestra el cronómetro, un medidor de nivel y el estado del micr
 ```bash
 eco models download              # Whisper large-v3-turbo (~1,6 GB) + Silero VAD, con checksum SHA-256
 eco models status                # qué modelos están instalados
-eco transcribe dictado.wav       # imprime el texto en español por stdout
+eco transcribe dictado.wav       # imprime el texto en español por stdout (siempre en español)
 ```
 
 La descarga se escribe primero en un archivo `.part` y solo se renombra si el tamaño y el SHA-256
 coinciden, así que una descarga cortada o corrupta nunca se usa. Antes de transcribir, el VAD (Silero)
-descarta los silencios: las pausas largas no generan texto inventado. El idioma está fijo en español.
+descarta los silencios: las pausas largas no generan texto inventado. `eco transcribe` usa español;
+la ventana usa el idioma elegido en **Ajustes → Idioma**.
 
 Test de integración (usa los modelos reales y un fragmento de dominio público de LibriVox):
 
