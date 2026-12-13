@@ -106,6 +106,37 @@ fn stale_socket_file_is_replaced() -> TestResult {
 }
 
 #[test]
+fn instance_mid_startup_is_not_raced() -> TestResult {
+    // Another instance holds the startup lock but has not bound yet, so the
+    // socket file still looks stale. Binding must fail without touching it,
+    // otherwise both instances end up running and one becomes unreachable.
+    let (dir, path) = temp_socket()?;
+    {
+        let stale = std::os::unix::net::UnixListener::bind(&path)?;
+        drop(stale);
+    }
+    let lock = std::fs::File::create(dir.path().join("eco.sock.lock"))?;
+    lock.try_lock()?;
+    let inode_before = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path)?);
+
+    match Server::bind(&path) {
+        Err(IpcError::AlreadyRunning(reported)) => assert_eq!(reported, path),
+        Err(other) => return Err(format!("se esperaba AlreadyRunning, se obtuvo: {other}").into()),
+        Ok(_) => return Err("no debe arrancar mientras otra instancia tiene el lock".into()),
+    }
+    let inode_after = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path)?);
+    assert_eq!(inode_before, inode_after, "el socket de la otra instancia no se toca");
+
+    // Once the other instance gives up, startup works and replaces the stale file.
+    drop(lock);
+    let handle = Server::bind(&path)?.serve(handler())?;
+    assert_status(&path, "idle")?;
+    handle.shutdown();
+    handle.join()?;
+    Ok(())
+}
+
+#[test]
 fn live_socket_is_not_stolen() -> TestResult {
     let (_dir, path) = temp_socket()?;
     let first = Server::bind(&path)?.serve(handler())?;

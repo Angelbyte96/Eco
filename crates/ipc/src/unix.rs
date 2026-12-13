@@ -15,8 +15,9 @@
 //! (e.g. `\\.\pipe\eco-<user>`) and exposes the same `connect`/`request` and
 //! `Server`/`ServerHandle` API, keeping protocol and callers unchanged.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -147,11 +148,59 @@ pub struct Server {
     listener: Option<UnixListener>,
     path: PathBuf,
     cleanup: bool,
+    /// Exclusive instance lock, held for the whole server lifetime.
+    lock: Option<File>,
+}
+
+/// Path of the lock file that serializes startup for `socket`.
+pub fn lock_path(socket: &Path) -> PathBuf {
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// Takes the exclusive instance lock for `socket` without blocking.
+///
+/// The lock file is never deleted: removing it while held would let a new
+/// instance lock a fresh inode and run alongside the current one.
+fn acquire_instance_lock(socket: &Path) -> Result<File, IpcError> {
+    let path = lock_path(socket);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|source| IpcError::Bind {
+            path: socket.to_path_buf(),
+            source,
+        })?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|source| IpcError::Bind {
+            path: socket.to_path_buf(),
+            source,
+        })?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(IpcError::AlreadyRunning(socket.to_path_buf())),
+        Err(std::fs::TryLockError::Error(source)) => Err(IpcError::Bind {
+            path: socket.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 impl Server {
     /// Binds `path`, replacing a stale socket file but never a live instance.
+    ///
+    /// Startup is serialized by an exclusive lock on `<path>.lock`, held until
+    /// the server stops, so the stale-socket probe, its removal and the bind
+    /// can never interleave with another instance starting at the same time.
     pub fn bind(path: &Path) -> Result<Self, IpcError> {
+        let lock = acquire_instance_lock(path)?;
         if path.exists() {
             match UnixStream::connect(path) {
                 Ok(_) => return Err(IpcError::AlreadyRunning(path.to_path_buf())),
@@ -198,6 +247,7 @@ impl Server {
             listener: Some(listener),
             path: path.to_path_buf(),
             cleanup: true,
+            lock: Some(lock),
         })
     }
 
@@ -225,6 +275,7 @@ impl Server {
             shutdown,
             thread: Some(thread),
             path: self.path.clone(),
+            lock: self.lock.take(),
         })
     }
 }
@@ -244,6 +295,10 @@ pub struct ServerHandle {
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     path: PathBuf,
+    /// Instance lock; fields drop after `Drop::drop` joins the thread, so the
+    /// lock is released only once the socket file has been removed.
+    #[allow(dead_code)]
+    lock: Option<File>,
 }
 
 impl ServerHandle {
