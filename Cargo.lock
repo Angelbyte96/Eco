@@ -529,6 +529,7 @@ dependencies = [
  "ctrlc",
  "eco-capture",
  "eco-core",
+ "eco-ipc",
  "eco-transcribe",
  "flume",
  "tracing",
@@ -562,6 +563,16 @@ version = "0.1.0"
 dependencies = [
  "rubato",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "eco-ipc"
+version = "0.1.0"
+dependencies = [
+ "flume",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

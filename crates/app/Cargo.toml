@@ -20,6 +20,7 @@ cuda = ["eco-transcribe/cuda"]
 eco-core.workspace = true
 eco-capture.workspace = true
 eco-transcribe.workspace = true
+eco-ipc.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

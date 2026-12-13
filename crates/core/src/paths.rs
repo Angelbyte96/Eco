@@ -28,6 +28,8 @@ pub struct AppPaths {
     pub history_db: PathBuf,
     /// `~/.config/eco/settings.json`
     pub settings_file: PathBuf,
+    /// `~/.local/share/eco/serve.log` (stdout/stderr of a detached `eco serve`).
+    pub serve_log: PathBuf,
     /// `$XDG_RUNTIME_DIR/eco.sock` (falls back to the data dir).
     pub socket_path: PathBuf,
 }
@@ -36,7 +38,9 @@ impl AppPaths {
     /// Resolves the standard XDG locations for the current user.
     pub fn discover() -> Result<Self, PathsError> {
         let dirs = directories::ProjectDirs::from("", "", APP_NAME).ok_or(PathsError::NoHome)?;
-        let runtime = dirs.runtime_dir().map(Path::to_path_buf);
+        // The socket lives directly in the runtime dir (`$XDG_RUNTIME_DIR/eco.sock`),
+        // not in a per-app subdirectory, so clients and the instance agree on one path.
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         Ok(Self::from_roots(dirs.data_dir(), dirs.config_dir(), runtime.as_deref()))
     }
 
@@ -49,6 +53,7 @@ impl AppPaths {
             recordings_dir: data_dir.join("recordings"),
             history_db: data_dir.join("history.sqlite3"),
             settings_file: config_dir.join("settings.json"),
+            serve_log: data_dir.join("serve.log"),
             socket_path: socket_dir.join(format!("{APP_NAME}.sock")),
         }
     }
@@ -85,6 +90,7 @@ mod tests {
         assert_eq!(p.recordings_dir, Path::new("/d/eco/recordings"));
         assert_eq!(p.history_db, Path::new("/d/eco/history.sqlite3"));
         assert_eq!(p.settings_file, Path::new("/c/eco/settings.json"));
+        assert_eq!(p.serve_log, Path::new("/d/eco/serve.log"));
         assert_eq!(p.socket_path, Path::new("/run/user/1000/eco.sock"));
         assert_eq!(p.new_recording_path("20261212-231500"), Path::new("/d/eco/recordings/dictado-20261212-231500.wav"));
     }

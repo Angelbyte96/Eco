@@ -12,6 +12,9 @@ use eco_transcribe::models::{self, DownloadProgress, REQUIRED_MODELS, SILERO_VAD
 use eco_transcribe::{Backend, CancelToken, Progress, Transcriber, audio};
 use tracing_subscriber::EnvFilter;
 
+mod serve;
+mod toggle;
+
 #[derive(Parser)]
 #[command(name = "eco", version, about = "Dictado y transcripción local en español")]
 struct Cli {
@@ -42,6 +45,10 @@ enum Command {
         #[command(subcommand)]
         action: ModelsAction,
     },
+    /// Ejecuta la instancia sin interfaz que escucha por IPC (uso interno).
+    Serve,
+    /// Inicia o detiene un dictado en la instancia en ejecución (la arranca si hace falta).
+    ToggleDictado,
 }
 
 #[derive(Subcommand)]
@@ -53,12 +60,20 @@ enum ModelsAction {
 }
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+    // `serve` is long-lived and writes to a log file: show its state changes by default.
+    let default_filter = match cli.command {
+        Command::Serve => "eco=info,eco_core=info,eco_capture=info,eco_transcribe=info,eco_ipc=info",
+        _ => "warn",
+    };
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter)),
+        )
         .with_writer(std::io::stderr)
         .init();
 
-    match Cli::parse().command {
+    match cli.command {
         Command::Record { out, device } => record(out, device),
         Command::Devices => devices(),
         Command::Transcribe { wav } => transcribe(&wav),
@@ -66,6 +81,8 @@ fn main() -> Result<()> {
             ModelsAction::Download => models_download(),
             ModelsAction::Status => models_status(),
         },
+        Command::Serve => serve::run(),
+        Command::ToggleDictado => toggle::run(),
     }
 }
 
