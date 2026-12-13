@@ -19,11 +19,9 @@ ureq = "3"
 sha2 = "0.10"
 hex = "0.4"
 hound.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,12 +1,14 @@
 //! Model files: where they live, how they are downloaded and verified.
 //!
 //! Models are never stored in the repository. They are downloaded on first
-//! use into `~/.local/share/eco/models/`, written to a `.part` file while in
-//! flight, checked against a pinned SHA-256 and only then renamed into place,
-//! so a half-downloaded or corrupted file is never mistaken for a model.
+//! use into `~/.local/share/eco/models/`, written to a temporary file that is
+//! unique to each download while in flight, checked against a pinned SHA-256
+//! and only then atomically renamed into place. A half-downloaded or corrupted
+//! file is never mistaken for a model, and two concurrent downloads never
+//! write to the same file.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -135,29 +137,38 @@ pub fn ensure_model(
 
 /// Streams `reader` into `dest`, verifying size and SHA-256 before the file
 /// becomes visible under its final name.
+///
+/// The bytes go to a temporary file created exclusively for this call in the
+/// destination directory, so concurrent installs of the same model cannot
+/// truncate or interleave each other's data. The temporary file is deleted on
+/// every error path and atomically renamed over `dest` only after verification.
 pub fn install_from_reader(
     mut reader: impl Read,
     dest: &Path,
     spec: &ModelSpec,
     on_progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), ModelError> {
-    let part = dest.with_extension("part");
-    let result = write_verified(&mut reader, &part, spec, on_progress)
-        .and_then(|()| std::fs::rename(&part, dest).map_err(|e| ModelError::io(dest, e)));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
+    let dir = dest.parent().unwrap_or_else(|| Path::new("."));
+    let mut part = tempfile::Builder::new()
+        .prefix(&format!(".{}.", spec.file_name))
+        .suffix(".part")
+        .tempfile_in(dir)
+        .map_err(|e| ModelError::io(dir, e))?;
+    let part_path = part.path().to_path_buf();
+    write_verified(&mut reader, part.as_file_mut(), &part_path, spec, on_progress)?;
+    // Dropping `part` on any earlier return deletes the temporary file.
+    part.persist(dest).map_err(|e| ModelError::io(dest, e.error))?;
+    Ok(())
 }
 
 fn write_verified(
     reader: &mut impl Read,
+    file: &mut File,
     part: &Path,
     spec: &ModelSpec,
     on_progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), ModelError> {
-    let file = File::create(part).map_err(|e| ModelError::io(part, e))?;
-    let mut writer = BufWriter::new(file);
+    let mut writer = std::io::BufWriter::new(&mut *file);
     let mut hasher = Sha256::new();
     let mut buf = vec![0_u8; 256 * 1024];
     let mut downloaded = 0_u64;
@@ -184,11 +195,8 @@ fn write_verified(
         }
     }
     writer.flush().map_err(|e| ModelError::io(part, e))?;
-    writer
-        .into_inner()
-        .map_err(|e| ModelError::io(part, e.into_error()))?
-        .sync_all()
-        .map_err(|e| ModelError::io(part, e))?;
+    drop(writer);
+    file.sync_all().map_err(|e| ModelError::io(part, e))?;
     on_progress(DownloadProgress {
         downloaded,
         total: spec.size,
@@ -234,6 +242,34 @@ mod tests {
         }
     }
 
+    /// Names of every entry in `dir`, sorted.
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read_dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Yields the first `ok_bytes` of `DATA`, then fails like a dropped connection.
+    struct FailingReader {
+        sent: usize,
+        ok_bytes: usize,
+    }
+
+    impl Read for FailingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.sent >= self.ok_bytes {
+                return Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "se cortó la red"));
+            }
+            let n = (self.ok_bytes - self.sent).min(buf.len());
+            buf[..n].copy_from_slice(&DATA[self.sent..self.sent + n]);
+            self.sent += n;
+            Ok(n)
+        }
+    }
+
     #[test]
     fn installs_file_when_checksum_matches() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -243,7 +279,7 @@ mod tests {
         install_from_reader(DATA, &dest, &s, &mut |p| last = Some(p)).expect("install");
         assert_eq!(std::fs::read(&dest).expect("read"), DATA);
         assert!(is_installed(dir.path(), &s));
-        assert!(!dest.with_extension("part").exists());
+        assert_eq!(entries(dir.path()), vec!["prueba.bin"], "no temporary file left behind");
         assert_eq!(
             last,
             Some(DownloadProgress {
@@ -261,9 +297,52 @@ mod tests {
         let dest = model_path(dir.path(), &s);
         let err = install_from_reader(DATA, &dest, &s, &mut |_| {}).expect_err("must fail");
         assert!(matches!(err, ModelError::ChecksumMismatch { .. }), "{err}");
-        assert!(!dest.exists());
-        assert!(!dest.with_extension("part").exists());
+        assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
         assert!(!is_installed(dir.path(), &s));
+    }
+
+    #[test]
+    fn read_error_mid_stream_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = spec(DATA_SHA, DATA.len() as u64);
+        let dest = model_path(dir.path(), &s);
+        let reader = FailingReader { sent: 0, ok_bytes: 4 };
+        let err = install_from_reader(reader, &dest, &s, &mut |_| {}).expect_err("must fail");
+        assert!(matches!(err, ModelError::Download { .. }), "{err}");
+        assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
+    }
+
+    #[test]
+    fn concurrent_installs_never_share_a_temporary_file() {
+        // A slow install (stalled mid-stream) must not be truncated by another
+        // install of the same model that runs to completion meanwhile.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = spec(DATA_SHA, DATA.len() as u64);
+        let dest = model_path(dir.path(), &s);
+
+        struct Interleaved<'a> {
+            sent: usize,
+            dest: &'a Path,
+            spec: ModelSpec,
+        }
+        impl Read for Interleaved<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.sent == 4 {
+                    // Second download completes while the first is half-written.
+                    install_from_reader(DATA, self.dest, &self.spec, &mut |_| {})
+                        .map_err(std::io::Error::other)?;
+                }
+                let n = (DATA.len() - self.sent).min(4).min(buf.len());
+                buf[..n].copy_from_slice(&DATA[self.sent..self.sent + n]);
+                self.sent += n;
+                Ok(n)
+            }
+        }
+
+        let first = Interleaved { sent: 0, dest: &dest, spec: s };
+        install_from_reader(first, &dest, &s, &mut |_| {}).expect("first install");
+        assert_eq!(std::fs::read(&dest).expect("read"), DATA);
+        assert_eq!(entries(dir.path()), vec!["prueba.bin"]);
     }
 
     #[test]
@@ -276,7 +355,7 @@ mod tests {
             matches!(err, ModelError::SizeMismatch { expected: 100, actual: 10, .. }),
             "{err}"
         );
-        assert!(!dest.exists());
+        assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
     }
 
     #[test]
