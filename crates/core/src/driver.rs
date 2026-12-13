@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::error::UserError;
 use crate::session::DictationState;
-use crate::settings::{Acceleration, Language, Settings};
+use crate::settings::{Acceleration, AudioRetention, Language, Settings};
 
 /// State of the transcription models, shown by the UI and used to decide
 /// whether a dictation can be transcribed yet.
@@ -75,6 +75,8 @@ pub enum DriverEvent {
     Devices(Vec<MicrophoneInfo>),
     /// Settings changed (by the UI or on startup); the window refreshes its panel.
     Settings(Settings),
+    /// S6: total bytes of the audios the manual cleanup button can delete.
+    AudioUsage { deletable_bytes: u64 },
 }
 
 /// Commands the UI or the IPC server send to the driver.
@@ -100,6 +102,12 @@ pub enum DriverCommand {
     SetAcceleration(Acceleration),
     /// Change the dictation language; applies from the next transcription.
     SetLanguage(Language),
+    /// S4: change how long recordings are kept before automatic cleanup.
+    SetRetention(AudioRetention),
+    /// S6: delete every deletable audio now, regardless of age.
+    DeleteAudios,
+    /// S6: ask for the size of the deletable audios (answered with [`DriverEvent::AudioUsage`]).
+    LoadAudioUsage,
     /// S12: store the edited text of a history entry.
     SaveHistoryText { id: i64, text: String },
     /// S12: ask for the history list (answered with [`DriverEvent::History`]).

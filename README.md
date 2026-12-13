@@ -117,11 +117,13 @@ La ventana muestra:
 - **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
   ventana está tapada o en otra pantalla del escritorio.
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
-  corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada.
+  corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada. Si el WAV ya no existe,
+  la fila muestra «sin audio» y el texto se conserva.
 - **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
   (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire), «Idioma: Español /
-  Inglés / Automático» (por defecto, Español) y, en compilaciones con `cuda`, «Aceleración:
-  Automática / CPU / GPU».
+  Inglés / Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca»
+  (por defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con
+  `cuda`, «Aceleración: Automática / CPU / GPU».
 - **Idioma**: forzar un idioma hace que Whisper escriba (o traduzca) todo en ese idioma. Para un
   dictado que mezcla español e inglés usá **Automático**: Whisper detecta el idioma de cada tramo
   de hasta 25 s. El cambio aplica desde la próxima transcripción, sin recargar el modelo.
@@ -230,7 +232,18 @@ y copiar el texto.
   vuelta en la misma entrada (sin duplicarla). La lista muestra lo más reciente primero.
 - Los ajustes viven en `~/.config/eco/settings.json` (JSON). Si el archivo falta se usan los valores
   predeterminados; si está corrupto, Eco avisa en la ventana y sigue con los predeterminados en vez de
-  fallar.
+  fallar. Un archivo viejo sin «Conservar audios» usa «1 día».
+- **Limpieza de audios**: Eco borra solo los WAV referenciados por el historial y que estén dentro
+  de la carpeta de grabaciones. Con «Conservar
+  audios» en «1 día» (el valor predeterminado), al arrancar y después de cada dictado se borran los
+  audios grabados antes de hoy; «7 días» y «30 días» usan esa antigüedad, y «Nunca» desactiva la
+  limpieza automática. El botón **Borrar audios ahora** borra todos los audios borrables sin importar
+  la antigüedad y muestra «Audios: 381 MB» con el espacio que ocupan antes de borrarlos.
+  **Nunca** se borra el audio de un dictado sin texto ni el de una grabación o transcripción en
+  curso, y los archivos que no estén referenciados por el historial (por ejemplo los de
+  `eco record`) no se tocan. Borrar el audio no borra la entrada ni su texto: la fila queda como
+  «sin audio» (sin migrar la base). Un archivo que no se puede borrar (permisos, ya inexistente) se
+  registra con `tracing` y no detiene Eco; el botón manual muestra un aviso en español si algo falló.
 - La notificación usa el demonio de notificaciones del escritorio (GNOME lo trae). Sin demonio, la
   transcripción funciona igual y solo queda un aviso en `serve.log`.
 - El portapapeles y las notificaciones están detrás de dos traits pequeños (`platform::Clipboard` y

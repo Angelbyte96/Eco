@@ -3,10 +3,12 @@
 //! This layer has no GPUI types: all labels, buttons, timer and progress text
 //! are computed here and unit-tested without opening a window (S7/S8/S14).
 
+use std::path::Path;
 use std::time::Duration;
 
 use eco_core::{
-    Acceleration, DictationState, Language, HistoryItem, MicrophoneInfo, ModelStatus, Settings, UserError,
+    Acceleration, AudioRetention, DictationState, HistoryItem, Language, MicrophoneInfo, ModelStatus,
+    Settings, UserError, format_size,
 };
 
 /// A button the user can press.
@@ -72,6 +74,8 @@ pub struct UiState {
     pub settings: Settings,
     pub settings_open: bool,
     pub devices: Vec<MicrophoneInfo>,
+    /// S6: bytes of the audios the manual button can delete.
+    pub audio_usage: Option<u64>,
     pub history: Vec<HistoryItem>,
     pub history_open: bool,
     /// True while the editor shows an old dictation from the history list.
@@ -91,6 +95,7 @@ impl Default for UiState {
             settings: Settings::default(),
             settings_open: false,
             devices: Vec::new(),
+            audio_usage: None,
             history: Vec::new(),
             history_open: false,
             history_editing: false,
@@ -254,6 +259,7 @@ pub enum SettingsValue {
     Microphone(Option<String>),
     Acceleration(Acceleration),
     Language(Language),
+    Retention(AudioRetention),
 }
 
 /// One selectable option inside a settings row.
@@ -280,9 +286,20 @@ pub struct SettingsRow {
 pub struct SettingsView {
     pub rows: Vec<SettingsRow>,
     pub microphone_missing: bool,
+    /// S6: «Audios: 381 MB», the space the manual button would free.
+    pub audio_size: String,
 }
 
-pub fn settings_view(settings: &Settings, cuda: bool, devices: &[MicrophoneInfo]) -> SettingsView {
+/// Computes the settings panel.
+///
+/// `audio_usage` is the total size in bytes of the audios the manual button can
+/// delete; `None` while the driver is still measuring them.
+pub fn settings_view(
+    settings: &Settings,
+    cuda: bool,
+    devices: &[MicrophoneInfo],
+    audio_usage: Option<u64>,
+) -> SettingsView {
     let mut rows = vec![SettingsRow {
         label: "Copiar automáticamente al terminar".into(),
         value: if settings.auto_copy {
@@ -348,6 +365,19 @@ pub fn settings_view(settings: &Settings, cuda: bool, devices: &[MicrophoneInfo]
             .collect(),
     });
 
+    rows.push(SettingsRow {
+        label: "Conservar audios".into(),
+        value: settings.audio_retention.label().into(),
+        choices: AudioRetention::ALL
+            .iter()
+            .map(|retention| SettingsChoice {
+                label: retention.label().into(),
+                value: SettingsValue::Retention(*retention),
+                selected: settings.audio_retention == *retention,
+            })
+            .collect(),
+    });
+
     if cuda {
         rows.push(SettingsRow {
             label: "Aceleración".into(),
@@ -366,6 +396,10 @@ pub fn settings_view(settings: &Settings, cuda: bool, devices: &[MicrophoneInfo]
     SettingsView {
         rows,
         microphone_missing,
+        audio_size: audio_usage.map_or_else(
+            || "Audios: calculando…".to_string(),
+            |bytes| format!("Audios: {}", format_size(bytes)),
+        ),
     }
 }
 
@@ -378,6 +412,8 @@ pub struct HistoryRow {
     pub duration: String,
     /// First line of the text, shortened for the list.
     pub preview: String,
+    /// «sin audio» when the WAV file no longer exists (S8); empty otherwise.
+    pub audio: String,
 }
 
 /// The history panel: a plain list with Ver/Copiar per row.
@@ -387,7 +423,11 @@ pub struct HistoryView {
     pub rows: Vec<HistoryRow>,
 }
 
-pub fn history_view(open: bool, items: &[HistoryItem]) -> HistoryView {
+pub fn history_view(
+    open: bool,
+    items: &[HistoryItem],
+    audio_present: impl Fn(&Path) -> bool,
+) -> HistoryView {
     HistoryView {
         visible: open,
         rows: items
@@ -397,6 +437,11 @@ pub fn history_view(open: bool, items: &[HistoryItem]) -> HistoryView {
                 date: format_history_date(&item.created_at),
                 duration: format_mmss(item.duration),
                 preview: preview(&item.text),
+                audio: if audio_present(&item.audio_path) {
+                    String::new()
+                } else {
+                    "sin audio".to_string()
+                },
             })
             .collect(),
     }
@@ -754,11 +799,11 @@ mod tests {
     #[test]
     fn settings_show_acceleration_only_when_built_with_cuda() {
         let settings = Settings::default();
-        let without = settings_view(&settings, false, &[]);
+        let without = settings_view(&settings, false, &[], None);
         assert!(!without.rows.iter().any(|row| row.label == "Aceleración"));
-        assert_eq!(without.rows.len(), 3);
+        assert_eq!(without.rows.len(), 4);
 
-        let with = settings_view(&settings, true, &[]);
+        let with = settings_view(&settings, true, &[], None);
         let acceleration = with
             .rows
             .iter()
@@ -779,7 +824,7 @@ mod tests {
     #[test]
     fn settings_offer_the_language_with_spanish_selected() {
         for cuda in [false, true] {
-            let view = settings_view(&Settings::default(), cuda, &[]);
+            let view = settings_view(&Settings::default(), cuda, &[], None);
             let language = view
                 .rows
                 .iter()
@@ -800,7 +845,7 @@ mod tests {
 
     #[test]
     fn settings_default_to_off_auto_copy_and_system_microphone() {
-        let view = settings_view(&Settings::default(), true, &[]);
+        let view = settings_view(&Settings::default(), true, &[], None);
         let auto_copy = &view.rows[0];
         assert_eq!(auto_copy.label, "Copiar automáticamente al terminar");
         assert_eq!(auto_copy.value, "Desactivado");
@@ -822,7 +867,7 @@ mod tests {
             microphone: Some("pipewire:mic-usb".into()),
             ..Settings::default()
         };
-        let view = settings_view(&settings, false, &devices);
+        let view = settings_view(&settings, false, &devices, None);
         assert_eq!(view.rows[1].value, "Micrófono USB");
         assert!(view.rows[1].choices[1].selected);
 
@@ -830,7 +875,7 @@ mod tests {
             microphone: Some("pipewire:gone".into()),
             ..Settings::default()
         };
-        let view = settings_view(&unplugged, false, &devices);
+        let view = settings_view(&unplugged, false, &devices, None);
         assert!(view.microphone_missing);
         assert!(view.rows[1].value.contains("no disponible"));
     }
@@ -858,6 +903,66 @@ mod tests {
     }
 
     #[test]
+    fn settings_offer_audio_retention_with_one_day_selected() {
+        let view = settings_view(&Settings::default(), false, &[], None);
+        let retention = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Conservar audios")
+            .expect("fila de retención");
+        assert_eq!(retention.value, "1 día");
+        assert_eq!(
+            retention
+                .choices
+                .iter()
+                .map(|choice| (choice.label.as_str(), choice.selected))
+                .collect::<Vec<_>>(),
+            vec![
+                ("1 día", true),
+                ("7 días", false),
+                ("30 días", false),
+                ("Nunca", false)
+            ]
+        );
+        assert_eq!(
+            retention.choices[2].value,
+            SettingsValue::Retention(AudioRetention::ThirtyDays)
+        );
+    }
+
+    #[test]
+    fn settings_show_the_space_the_manual_button_would_free() {
+        let measured = settings_view(&Settings::default(), false, &[], Some(381_000_000));
+        assert_eq!(measured.audio_size, "Audios: 381 MB");
+
+        let pending = settings_view(&Settings::default(), false, &[], None);
+        assert_eq!(pending.audio_size, "Audios: calculando…");
+    }
+
+    #[test]
+    fn history_marks_a_missing_audio_as_sin_audio() {
+        let items = vec![
+            HistoryItem {
+                id: 7,
+                created_at: "2026-12-13T21:15:00-03:00".into(),
+                duration: Duration::from_secs(125),
+                audio_path: "/tmp/borrado.wav".into(),
+                text: "texto conservado".into(),
+            },
+            HistoryItem {
+                id: 8,
+                created_at: "2026-12-13T21:20:00-03:00".into(),
+                duration: Duration::from_secs(60),
+                audio_path: "/tmp/presente.wav".into(),
+                text: "texto con audio".into(),
+            },
+        ];
+        let view = history_view(true, &items, |path| path.ends_with("presente.wav"));
+        assert_eq!(view.rows[0].audio, "sin audio");
+        assert!(view.rows[1].audio.is_empty());
+    }
+
+    #[test]
     fn history_view_lists_rows_and_shortens_previews() {
         let items = vec![HistoryItem {
             id: 7,
@@ -866,7 +971,7 @@ mod tests {
             audio_path: "/tmp/a.wav".into(),
             text: format!("{}\nsegunda línea", "a".repeat(120)),
         }];
-        let view = history_view(true, &items);
+        let view = history_view(true, &items, |_| true);
         assert!(view.visible);
         assert_eq!(view.rows.len(), 1);
         let row = &view.rows[0];
@@ -875,6 +980,7 @@ mod tests {
         assert_eq!(row.duration, "02:05");
         assert_eq!(row.preview.chars().count(), 80);
         assert!(row.preview.ends_with('…'));
+        assert!(row.audio.is_empty());
     }
 
     #[test]

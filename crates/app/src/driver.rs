@@ -5,20 +5,21 @@
 //! consumes [`DriverCommand`]s, emits [`DriverEvent`]s and logs with `tracing`.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use chrono::Datelike;
 use eco_capture::{
     CaptureError, DeviceChoice, MicSource, Recorder, RecorderEvent, list_input_devices,
 };
 use eco_core::{
-    AppPaths, BackendChoice, DictationState, DriverCommand, DriverEvent, DriverMode,
-    Effect, Input, MicrophoneInfo, ModelStatus, Session, Settings, Snapshot, UserError,
-    plan_backends,
+    AppPaths, AudioEntry, BackendChoice, CleanupMode, CleanupPlan, DictationState,
+    DriverCommand, DriverEvent, DriverMode, Effect, Input, LocalDate, MicrophoneInfo, ModelStatus,
+    Session, Settings, Snapshot, UserError, cleanup_plan, plan_backends,
 };
 use eco_history::{History, NewEntry};
 use eco_ipc::{Reply, Request};
@@ -38,7 +39,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// How long an IPC handler waits for the driver to answer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Messages from worker threads (model, download, transcription) to the driver.
+/// Messages from worker threads (model, download, transcription, cleanup) to the driver.
 enum Worker {
     Input(Input),
     Status(ModelStatus),
@@ -47,6 +48,22 @@ enum Worker {
     LoadFailed(UserError),
     Downloaded,
     DownloadFailed(UserError),
+    Cleanup(CleanupOutcome),
+}
+
+/// A cleanup handed to the dedicated worker thread so the driver never blocks (S5).
+struct CleanupRequest {
+    plan: CleanupPlan,
+    manual: bool,
+}
+
+/// What a cleanup deleted, for logging and the manual failure notice (S9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CleanupOutcome {
+    manual: bool,
+    deleted: usize,
+    failed: usize,
+    deleted_bytes: u64,
 }
 
 /// Starts the driver on its own thread. Commands come from the UI or IPC; events
@@ -63,6 +80,12 @@ pub fn spawn(
     }
     let _ = events.send(DriverEvent::Settings(loaded.settings.clone()));
     let (workers, worker_rx) = flume::unbounded();
+    let (cleanup, cleanup_rx) = flume::unbounded();
+    let cleanup_workers = workers.clone();
+    thread::Builder::new()
+        .name("eco-cleanup".into())
+        .spawn(move || cleanup_worker(cleanup_rx, cleanup_workers))
+        .context("no se pudo iniciar el hilo de limpieza de audios")?;
     thread::Builder::new()
         .name("eco-dictation".into())
         .spawn(move || {
@@ -88,6 +111,8 @@ pub fn spawn(
                 history,
                 recorder: None,
                 recorder_events: None,
+                recording_path: None,
+                cleanup,
                 last_audio: None,
                 last_duration: None,
                 reload_model: false,
@@ -168,6 +193,9 @@ struct Driver {
     history: Option<History>,
     recorder: Option<Recorder>,
     recorder_events: Option<Receiver<RecorderEvent>>,
+    /// Path being recorded right now; never deleted by a cleanup (S7).
+    recording_path: Option<PathBuf>,
+    cleanup: Sender<CleanupRequest>,
     last_audio: Option<PathBuf>,
     last_duration: Option<Duration>,
     reload_model: bool,
@@ -178,6 +206,10 @@ struct Driver {
 
 impl Driver {
     fn run(mut self) {
+        // S5: startup is one of the two automatic cleanup moments. Measuring
+        // the size and deleting files happen on the cleanup worker thread.
+        self.refresh_audio_usage();
+        self.cleanup_now(CleanupMode::Automatic);
         loop {
             match self.commands.recv_timeout(POLL) {
                 Ok(command) => {
@@ -229,6 +261,11 @@ impl Driver {
             DriverCommand::SetLanguage(language) => {
                 self.update_settings(|settings| settings.language = language);
             }
+            DriverCommand::SetRetention(retention) => {
+                self.update_settings(|settings| settings.audio_retention = retention);
+            }
+            DriverCommand::DeleteAudios => self.cleanup_now(CleanupMode::Manual),
+            DriverCommand::LoadAudioUsage => self.refresh_audio_usage(),
             DriverCommand::SaveHistoryText { id, text } => self.save_history_text(id, &text),
             DriverCommand::LoadHistory => self.send_history(),
             DriverCommand::LoadDevices => self.send_devices(),
@@ -246,6 +283,127 @@ impl Driver {
         let _ = self
             .events
             .send(DriverEvent::Settings(self.settings.clone()));
+    }
+
+    /// S3/S7: the history entries as the pure cleanup policy expects them.
+    /// An unreadable date is skipped: an unknown age is never treated as old.
+    fn audio_entries(&self) -> Vec<AudioEntry> {
+        let Some(history) = &self.history else {
+            return Vec::new();
+        };
+        match history.list() {
+            Ok(items) => items
+                .into_iter()
+                .filter_map(|item| {
+                    if !audio_path_inside_recordings(&self.paths.recordings_dir, &item.audio_path)
+                    {
+                        warn!(
+                            id = item.id,
+                            path = %item.audio_path.display(),
+                            "audio del historial fuera de la carpeta de grabaciones; no se limpia"
+                        );
+                        return None;
+                    }
+                    let Some(date) = local_date(&item.created_at) else {
+                        debug!(
+                            id = item.id,
+                            created_at = %item.created_at,
+                            "fecha del historial ilegible; no se limpia ese audio"
+                        );
+                        return None;
+                    };
+                    Some(AudioEntry {
+                        id: item.id,
+                        date,
+                        has_text: !item.text.trim().is_empty(),
+                        path: item.audio_path,
+                    })
+                })
+                .collect(),
+            Err(err) => {
+                warn!(error = %err, "no se pudo leer el historial para limpiar audios");
+                Vec::new()
+            }
+        }
+    }
+
+    /// S7: the audio of a recording or transcription in progress is protected.
+    fn in_progress_audio(&self) -> Option<&Path> {
+        if let Some(path) = &self.recording_path {
+            return Some(path.as_path());
+        }
+        if matches!(
+            self.session.state(),
+            DictationState::Transcribing { .. } | DictationState::WaitingForModel
+        ) {
+            return self.last_audio.as_deref();
+        }
+        None
+    }
+
+    /// S5: queues a cleanup on the worker thread; the driver keeps answering.
+    fn cleanup_now(&mut self, mode: CleanupMode) {
+        let entries = self.audio_entries();
+        if entries.is_empty() {
+            return;
+        }
+        let in_progress = self.in_progress_audio().map(Path::to_path_buf);
+        let plan = cleanup_plan(
+            &entries,
+            local_today(),
+            mode,
+            self.settings.audio_retention,
+            in_progress.as_deref(),
+        );
+        if plan.is_empty() {
+            return;
+        }
+        info!(audios = plan.len(), ?mode, "limpiando audios");
+        let request = CleanupRequest {
+            plan,
+            manual: mode == CleanupMode::Manual,
+        };
+        if let Err(err) = self.cleanup.send(request) {
+            warn!(error = %err, "no se pudo encolar la limpieza de audios");
+        }
+    }
+
+    /// S6: total size of the audios the manual button would delete right now.
+    fn refresh_audio_usage(&mut self) {
+        let entries = self.audio_entries();
+        let in_progress = self.in_progress_audio().map(Path::to_path_buf);
+        let plan = cleanup_plan(
+            &entries,
+            local_today(),
+            CleanupMode::Manual,
+            self.settings.audio_retention,
+            in_progress.as_deref(),
+        );
+        let deletable_bytes = plan
+            .audios
+            .iter()
+            .filter_map(|audio| std::fs::metadata(&audio.path).ok())
+            .map(|metadata| metadata.len())
+            .sum();
+        let _ = self.events.send(DriverEvent::AudioUsage { deletable_bytes });
+    }
+
+    /// S9: a failed manual deletion is reported; automatic ones are only logged.
+    fn handle_cleanup_done(&mut self, outcome: CleanupOutcome) {
+        info!(
+            deleted = outcome.deleted,
+            failed = outcome.failed,
+            bytes = outcome.deleted_bytes,
+            manual = outcome.manual,
+            "limpieza de audios terminada"
+        );
+        if outcome.manual && outcome.failed > 0 {
+            let _ = self.events.send(DriverEvent::Notice(
+                "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones."
+                    .into(),
+            ));
+        }
+        self.refresh_audio_usage();
     }
 
     fn save_history_text(&mut self, id: i64, text: &str) {
@@ -352,6 +510,7 @@ impl Driver {
                     self.downloading.store(false, Ordering::SeqCst);
                     self.handle_model_failure(error);
                 }
+                Worker::Cleanup(outcome) => self.handle_cleanup_done(outcome),
             }
         }
         self.try_reload_model();
@@ -451,6 +610,7 @@ impl Driver {
             .map_or(DeviceChoice::SystemDefault, DeviceChoice::Id);
         match Recorder::start(Box::new(MicSource::new(choice)), &path, events_tx) {
             Ok(recorder) => {
+                self.recording_path = Some(path.clone());
                 info!(
                     device = recorder.device_name(),
                     path = %path.display(),
@@ -511,6 +671,7 @@ impl Driver {
 
     fn stop_recording(&mut self) {
         self.recording_started = None;
+        self.recording_path = None;
         let Some(recorder) = self.recorder.take() else {
             return;
         };
@@ -544,6 +705,7 @@ impl Driver {
     /// Stops the recording without transcribing (used on `quit`).
     fn stop_recording_quietly(&mut self) {
         self.recording_started = None;
+        self.recording_path = None;
         self.recorder_events = None;
         let Some(recorder) = self.recorder.take() else {
             return;
@@ -810,6 +972,11 @@ impl Driver {
                 info!(id, "dictado guardado en el historial");
                 let _ = self.events.send(DriverEvent::HistorySaved(id));
                 self.send_history();
+                // S6: keep «Audios: N» current even when nothing is old enough
+                // to clean automatically.
+                self.refresh_audio_usage();
+                // S5: the second automatic cleanup moment.
+                self.cleanup_now(CleanupMode::Automatic);
             }
             Err(err) => {
                 warn!(error = %err, "no se pudo guardar el dictado en el historial");
@@ -921,6 +1088,123 @@ fn transcribe_worker(
     }
 }
 
+/// Local date written in the history entry (the offset it was saved with).
+///
+/// Using the entry's own offset keeps the recording date stable even if the
+/// machine's timezone changed after the dictation.
+fn local_date(created_at: &str) -> Option<LocalDate> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(created_at).ok()?;
+    let date = parsed.date_naive();
+    Some(LocalDate {
+        year: date.year(),
+        month: date.month(),
+        day: date.day(),
+    })
+}
+
+/// S7/A1: a history path may only be cleaned when it lives inside the
+/// recordings folder. Existing paths are canonicalized, so a symlink that
+/// escapes the folder and a non-regular file are rejected. A missing file may
+/// stay eligible: deleting it later treats `NotFound` as already deleted (S9).
+fn audio_path_inside_recordings(recordings_dir: &Path, path: &Path) -> bool {
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return false;
+    }
+    let canonical_root = match recordings_dir.canonicalize() {
+        Ok(root) => root,
+        Err(err) => {
+            warn!(
+                path = %recordings_dir.display(),
+                error = %err,
+                "no se pudo canonicalizar la carpeta de grabaciones"
+            );
+            return false;
+        }
+    };
+    if !path.starts_with(recordings_dir) && !path.starts_with(&canonical_root) {
+        return false;
+    }
+    if !path.exists() {
+        return true;
+    }
+    let canonical_path = match path.canonicalize() {
+        Ok(canonical) => canonical,
+        Err(err) => {
+            debug!(
+                path = %path.display(),
+                error = %err,
+                "audio no canonicalizable; no se limpia"
+            );
+            return false;
+        }
+    };
+    canonical_path.starts_with(&canonical_root)
+        && std::fs::metadata(&canonical_path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Today in the machine's local timezone (S3).
+fn local_today() -> LocalDate {
+    let date = chrono::Local::now().date_naive();
+    LocalDate {
+        year: date.year(),
+        month: date.month(),
+        day: date.day(),
+    }
+}
+
+/// Deletes the planned files, tolerating ones that are already gone (S9).
+fn delete_planned(plan: &CleanupPlan) -> (usize, usize, u64) {
+    let mut deleted = 0;
+    let mut failed = 0;
+    let mut deleted_bytes = 0_u64;
+    for audio in &plan.audios {
+        // A missing file has no size; trying to remove it below decides whether
+        // it counts as already deleted.
+        let size = std::fs::metadata(&audio.path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        match std::fs::remove_file(&audio.path) {
+            Ok(()) => {
+                deleted += 1;
+                deleted_bytes += size;
+                debug!(path = %audio.path.display(), "audio borrado");
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                deleted += 1;
+                debug!(path = %audio.path.display(), "el audio ya no existía");
+            }
+            Err(err) => {
+                failed += 1;
+                warn!(
+                    path = %audio.path.display(),
+                    error = %err,
+                    "no se pudo borrar el audio"
+                );
+            }
+        }
+    }
+    (deleted, failed, deleted_bytes)
+}
+
+/// Runs cleanups one at a time so two never race on the same files (S5).
+fn cleanup_worker(requests: Receiver<CleanupRequest>, workers: Sender<Worker>) {
+    while let Ok(request) = requests.recv() {
+        let (deleted, failed, deleted_bytes) = delete_planned(&request.plan);
+        let outcome = CleanupOutcome {
+            manual: request.manual,
+            deleted,
+            failed,
+            deleted_bytes,
+        };
+        if workers.send(Worker::Cleanup(outcome)).is_err() {
+            break;
+        }
+    }
+}
+
 fn model_slot(slot: &Mutex<Option<Transcriber>>) -> MutexGuard<'_, Option<Transcriber>> {
     slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -984,6 +1268,7 @@ fn detail(state: &DictationState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use eco_capture::{AudioSource, SourceEvent, StreamFormat};
+    use eco_core::{AudioRetention, DeletableAudio};
 
     use super::*;
 
@@ -1043,6 +1328,7 @@ mod tests {
             let (_commands, command_rx) = flume::unbounded();
             let (events, event_rx) = flume::unbounded();
             let (workers, worker_rx) = flume::unbounded();
+            let (cleanup, _cleanup_rx) = flume::unbounded();
             let driver = Driver {
                 session: Session::new(),
                 paths,
@@ -1058,6 +1344,8 @@ mod tests {
                 history: None,
                 recorder: None,
                 recorder_events: None,
+                recording_path: None,
+                cleanup,
                 last_audio: None,
                 last_duration: None,
                 reload_model: false,
@@ -1309,5 +1597,261 @@ mod tests {
             model_user_error(&checksum),
             UserError::ModelDownload(_)
         ));
+    }
+
+    /// Authored scratch folder outside the worktree, removed when the test ends.
+    struct Scratch {
+        path: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("eco-cleanup-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("carpeta temporal");
+            Self { path }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn history_dates_use_the_offset_they_were_saved_with() {
+        assert_eq!(
+            local_date("2026-12-12T23:30:00-03:00"),
+            Some(LocalDate {
+                year: 2026,
+                month: 12,
+                day: 12
+            })
+        );
+        assert_eq!(
+            local_date("2026-12-13T00:30:00+09:00"),
+            Some(LocalDate {
+                year: 2026,
+                month: 12,
+                day: 13
+            })
+        );
+        assert_eq!(local_date("ayer"), None);
+    }
+
+    #[test]
+    fn deleting_planned_audios_tolerates_missing_and_reports_failures() {
+        let scratch = Scratch::new("delete");
+        let present = scratch.path.join("presente.wav");
+        std::fs::write(&present, vec![0_u8; 1024]).expect("grabación de prueba");
+        let missing = scratch.path.join("faltante.wav");
+        let blocked = scratch.path.join("bloqueado.wav");
+        std::fs::create_dir(&blocked).expect("directorio que no se puede borrar como archivo");
+        let plan = CleanupPlan {
+            audios: vec![
+                DeletableAudio {
+                    id: 1,
+                    path: present.clone(),
+                },
+                DeletableAudio {
+                    id: 2,
+                    path: missing.clone(),
+                },
+                DeletableAudio {
+                    id: 3,
+                    path: blocked.clone(),
+                },
+            ],
+        };
+
+        let (deleted, failed, bytes) = delete_planned(&plan);
+
+        assert_eq!((deleted, failed, bytes), (2, 1, 1024));
+        assert!(!present.exists());
+        assert!(!missing.exists());
+        assert!(blocked.exists(), "un audio que no se pudo borrar queda para reintentar");
+    }
+
+    #[test]
+    fn a_failed_manual_cleanup_shows_a_spanish_notice() {
+        let mut h = Harness::new("cleanup-notice");
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: true,
+            deleted: 1,
+            failed: 2,
+            deleted_bytes: 0,
+        });
+        assert!(
+            h.notices()
+                .iter()
+                .any(|notice| notice.contains("No se pudieron borrar"))
+        );
+        h.finish();
+    }
+
+    #[test]
+    fn a_failed_automatic_cleanup_stays_silent() {
+        let mut h = Harness::new("cleanup-silent");
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: false,
+            deleted: 0,
+            failed: 2,
+            deleted_bytes: 0,
+        });
+        assert!(h.notices().is_empty());
+        h.finish();
+    }
+
+    #[test]
+    fn the_manual_button_queues_every_deletable_audio_off_the_driver() {
+        let mut h = Harness::new("manual-command");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let deletable = h.driver.paths.recordings_dir.join("borrable.wav");
+        let in_progress = h.driver.paths.recordings_dir.join("en-curso.wav");
+        let no_text = h.driver.paths.recordings_dir.join("sin-texto.wav");
+        for (path, created_at, text) in [
+            (deletable.clone(), "2020-01-01T10:00:00-03:00", "texto viejo"),
+            (in_progress.clone(), "2026-12-13T10:00:00-03:00", "en curso"),
+            (no_text, "2020-01-01T10:00:00-03:00", ""),
+        ] {
+            history
+                .insert(&NewEntry {
+                    created_at: created_at.into(),
+                    duration: Duration::ZERO,
+                    audio_path: path,
+                    text: text.into(),
+                })
+                .expect("insertar en el historial");
+        }
+        h.driver.history = Some(history);
+        h.driver.recording_path = Some(in_progress);
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.handle_command(DriverCommand::DeleteAudios);
+
+        let request = cleanup_rx.try_recv().expect("limpieza encolada");
+        assert!(request.manual);
+        assert_eq!(request.plan.audios.len(), 1);
+        assert_eq!(request.plan.audios[0].path, deletable);
+        h.finish();
+    }
+
+    #[test]
+    fn saving_a_dictation_queues_an_automatic_cleanup() {
+        let mut h = Harness::new("auto-after-save");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let old = h.driver.paths.recordings_dir.join("viejo.wav");
+        history
+            .insert(&NewEntry {
+                created_at: "2020-01-01T10:00:00-03:00".into(),
+                duration: Duration::ZERO,
+                audio_path: old.clone(),
+                text: "texto viejo".into(),
+            })
+            .expect("insertar en el historial");
+        h.driver.history = Some(history);
+        h.driver.last_audio = Some(h.driver.paths.recordings_dir.join("hoy.wav"));
+        h.driver.last_duration = Some(Duration::ZERO);
+        h.driver.session.handle(Input::ModelLoaded);
+        h.driver.session.handle(Input::Toggle);
+        h.driver.session.handle(Input::Toggle);
+        h.driver
+            .session
+            .handle(Input::TranscriptionFinished("texto nuevo".into()));
+        let (cleanup, cleanup_rx) = flume::unbounded();
+        h.driver.cleanup = cleanup;
+
+        h.driver.save_history();
+
+        let request = cleanup_rx.try_recv().expect("limpieza automática encolada");
+        assert!(!request.manual);
+        assert_eq!(request.plan.audios.len(), 1);
+        assert_eq!(request.plan.audios[0].path, old);
+        h.finish();
+    }
+
+    #[test]
+    fn only_history_audios_inside_the_recordings_directory_are_planned() {
+        let mut h = Harness::new("path-safety");
+        let recordings = h.driver.paths.recordings_dir.clone();
+        let inside = recordings.join("dentro.wav");
+        std::fs::write(&inside, b"wav").expect("audio dentro");
+        let missing_inside = recordings.join("falta.wav");
+        let outside = h.dir.join("fuera.wav");
+        std::fs::write(&outside, b"wav").expect("audio fuera");
+        let traversing = recordings.join("..").join("fuera.wav");
+        let directory = recordings.join("carpeta");
+        std::fs::create_dir(&directory).expect("directorio dentro");
+        let paths_to_store = [
+            inside.clone(),
+            missing_inside.clone(),
+            outside,
+            traversing,
+            directory,
+        ];
+
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        for (index, path) in paths_to_store.into_iter().enumerate() {
+            history
+                .insert(&NewEntry {
+                    created_at: format!("2026-12-{:02}T10:00:00-03:00", index + 1),
+                    duration: Duration::ZERO,
+                    audio_path: path,
+                    text: "texto".into(),
+                })
+                .expect("insertar en el historial");
+        }
+        h.driver.history = Some(history);
+
+        let mut planned: Vec<PathBuf> = h
+            .driver
+            .audio_entries()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        planned.sort();
+        let mut expected = vec![inside, missing_inside];
+        expected.sort();
+        assert_eq!(planned, expected);
+        h.finish();
+    }
+
+    #[test]
+    fn saving_a_dictation_refreshes_audio_usage_even_without_cleanup() {
+        let mut h = Harness::new("usage-after-save");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        h.driver.history = Some(history);
+        let current = h.driver.paths.recordings_dir.join("hoy.wav");
+        std::fs::write(&current, vec![0_u8; 2048]).expect("audio de hoy");
+        h.driver.last_audio = Some(current);
+        h.driver.last_duration = Some(Duration::ZERO);
+        h.driver.session.handle(Input::ModelLoaded);
+        h.driver.session.handle(Input::Toggle);
+        h.driver.session.handle(Input::Toggle);
+        h.driver
+            .session
+            .handle(Input::TranscriptionFinished("texto nuevo".into()));
+
+        h.driver.save_history();
+
+        let usage = h.events.try_iter().find_map(|event| match event {
+            DriverEvent::AudioUsage { deletable_bytes } => Some(deletable_bytes),
+            _ => None,
+        });
+        assert_eq!(usage, Some(2048));
+        h.finish();
+    }
+
+    #[test]
+    fn changing_retention_persists_it() {
+        let mut h = Harness::new("retention");
+        h.driver
+            .handle_command(DriverCommand::SetRetention(AudioRetention::ThirtyDays));
+        let saved = Settings::load(&h.driver.paths.settings_file).settings;
+        assert_eq!(saved.audio_retention, AudioRetention::ThirtyDays);
+        h.finish();
     }
 }
