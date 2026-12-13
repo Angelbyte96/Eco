@@ -70,6 +70,44 @@ impl Language {
     }
 }
 
+/// How long recordings are kept before automatic cleanup (S4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioRetention {
+    /// Delete audio recorded before today (S3).
+    #[default]
+    OneDay,
+    SevenDays,
+    ThirtyDays,
+    /// Automatic cleanup is disabled; the manual button still works.
+    Never,
+}
+
+impl AudioRetention {
+    /// Every choice, in the order the settings panel shows them.
+    pub const ALL: [Self; 4] = [Self::OneDay, Self::SevenDays, Self::ThirtyDays, Self::Never];
+
+    /// Spanish label for the settings panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OneDay => "1 día",
+            Self::SevenDays => "7 días",
+            Self::ThirtyDays => "30 días",
+            Self::Never => "Nunca",
+        }
+    }
+
+    /// Days an audio may stay, or `None` when automatic cleanup is disabled.
+    pub fn days(self) -> Option<u32> {
+        match self {
+            Self::OneDay => Some(1),
+            Self::SevenDays => Some(7),
+            Self::ThirtyDays => Some(30),
+            Self::Never => None,
+        }
+    }
+}
+
 /// Which backend to try, and what to tell the user if the GPU is unavailable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendPlan {
@@ -139,6 +177,8 @@ pub struct Settings {
     pub acceleration: Acceleration,
     /// Dictation language. Spanish by default.
     pub language: Language,
+    /// How long recordings are kept (S4). One day by default.
+    pub audio_retention: AudioRetention,
 }
 
 /// Result of reading the settings file.
@@ -262,6 +302,7 @@ mod tests {
             microphone: Some("pipewire:mic-usb".into()),
             acceleration: Acceleration::Gpu,
             language: Language::English,
+            ..Settings::default()
         };
         settings.save(&path).expect("guardar ajustes");
         let loaded = Settings::load(&path);
@@ -299,6 +340,46 @@ mod tests {
         assert_eq!(loaded.settings.microphone, None);
         assert_eq!(loaded.settings.acceleration, Acceleration::Automatic);
         assert!(loaded.notice.is_none());
+    }
+
+    #[test]
+    fn retention_defaults_to_one_day() {
+        assert_eq!(Settings::default().audio_retention, AudioRetention::OneDay);
+    }
+
+    #[test]
+    fn retention_labels_order_and_days() {
+        assert_eq!(
+            AudioRetention::ALL.map(AudioRetention::label),
+            ["1 día", "7 días", "30 días", "Nunca"]
+        );
+        assert_eq!(AudioRetention::OneDay.days(), Some(1));
+        assert_eq!(AudioRetention::SevenDays.days(), Some(7));
+        assert_eq!(AudioRetention::ThirtyDays.days(), Some(30));
+        assert_eq!(AudioRetention::Never.days(), None);
+    }
+
+    #[test]
+    fn retention_round_trips_and_old_files_keep_one_day() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        let settings = Settings {
+            audio_retention: AudioRetention::SevenDays,
+            ..Settings::default()
+        };
+        settings.save(&path).expect("guardar ajustes");
+        let json = std::fs::read_to_string(&path).expect("leer json");
+        assert!(json.contains("\"audio_retention\": \"seven_days\""));
+        assert_eq!(
+            Settings::load(&path).settings.audio_retention,
+            AudioRetention::SevenDays
+        );
+
+        std::fs::write(&path, "{\"auto_copy\": true}").expect("escribir ajustes viejos");
+        assert_eq!(
+            Settings::load(&path).settings.audio_retention,
+            AudioRetention::OneDay
+        );
     }
 
     #[test]

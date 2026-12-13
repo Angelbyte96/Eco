@@ -188,6 +188,9 @@ impl DictationView {
             DriverEvent::HistorySaved(id) => self.history_id = Some(id),
             DriverEvent::Devices(devices) => self.state.devices = devices,
             DriverEvent::Settings(settings) => self.state.settings = settings,
+            DriverEvent::AudioUsage { deletable_bytes } => {
+                self.state.audio_usage = Some(deletable_bytes);
+            }
             DriverEvent::Stopped => {
                 self.save_current_edit(cx);
                 cx.quit();
@@ -234,6 +237,7 @@ impl DictationView {
         self.state.settings_open = !self.state.settings_open;
         if self.state.settings_open {
             let _ = self.commands.send(DriverCommand::LoadDevices);
+            let _ = self.commands.send(DriverCommand::LoadAudioUsage);
         }
         info!(open = self.state.settings_open, "panel de ajustes");
     }
@@ -252,6 +256,7 @@ impl DictationView {
             SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
             SettingsValue::Acceleration(acceleration) => DriverCommand::SetAcceleration(acceleration),
             SettingsValue::Language(language) => DriverCommand::SetLanguage(language),
+            SettingsValue::Retention(retention) => DriverCommand::SetRetention(retention),
         };
         info!(?command, "cambio de ajustes");
         let _ = self.commands.send(command);
@@ -568,7 +573,12 @@ impl DictationView {
     }
 
     fn settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = settings_view(&self.state.settings, self.cuda, &self.state.devices);
+        let view = settings_view(
+            &self.state.settings,
+            self.cuda,
+            &self.state.devices,
+            self.state.audio_usage,
+        );
         let mut panel = div()
             .id("settings-panel")
             .flex()
@@ -634,11 +644,32 @@ impl DictationView {
                     .child(choices),
             );
         }
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(button(
+                    "borrar-audios".to_string(),
+                    "Borrar audios ahora".to_string(),
+                    rgb(0xb3261e),
+                    cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                        let _ = this.commands.send(DriverCommand::DeleteAudios);
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0x8a8a8a))
+                        .child(view.audio_size),
+                ),
+        );
         panel
     }
 
     fn history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = history_view(true, &self.state.history);
+        let view = history_view(true, &self.state.history, |path| path.exists());
         let mut panel = div()
             .id("history-panel")
             .flex()
@@ -674,6 +705,7 @@ impl DictationView {
                 .text_sm()
                 .child(div().w(px(120.)).font_family("monospace").child(row.date))
                 .child(div().w(px(48.)).child(row.duration))
+                .child(div().w(px(64.)).text_color(rgb(0x8a8a8a)).child(row.audio))
                 .child(div().flex_1().child(row.preview))
                 .child(button(
                     format!("historial-ver-{id}"),
