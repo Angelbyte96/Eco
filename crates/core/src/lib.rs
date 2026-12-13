@@ -4,11 +4,13 @@
 //! ([`session::Session`]) and the events it produces. Nothing here touches
 //! audio hardware, windows or the operating system directly.
 
+pub mod driver;
 pub mod error;
 pub mod mode;
 pub mod paths;
 pub mod session;
 
+pub use driver::{DriverCommand, DriverEvent, DriverMode, ModelStatus, Snapshot};
 pub use error::UserError;
 pub use mode::Mode;
 pub use paths::AppPaths;

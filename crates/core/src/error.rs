@@ -7,10 +7,16 @@ pub enum UserError {
     NoMicrophone,
     #[error("Permiso denegado para usar el micrófono.")]
     PermissionDenied,
-    #[error("El disco está lleno: no se pudo seguir guardando el audio. Lo grabado hasta ahora se conservó.")]
+    #[error(
+        "El disco está lleno: no se pudo seguir guardando el audio. Lo grabado hasta ahora se conservó."
+    )]
     DiskFull,
-    #[error("El modelo de transcripción no está descargado. Ejecutá «eco models download».")]
+    #[error("El modelo de transcripción no está descargado. Usá «Descargar modelos» en la ventana o «eco models download».")]
     ModelMissing,
+    #[error("No se pudo descargar el modelo: {0}. Revisá tu conexión y volvé a intentar.")]
+    ModelDownload(String),
+    #[error("No se pudo cargar el modelo: {0}")]
+    ModelLoad(String),
     #[error("Error del dispositivo de audio: {0}")]
     Audio(String),
     #[error("Error al transcribir: {0}")]
