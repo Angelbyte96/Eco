@@ -1,0 +1,5 @@
+/target
+*.wav
+!crates/**/tests/fixtures/*.wav
+*.bin
+.atl/
