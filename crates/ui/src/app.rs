@@ -238,6 +238,7 @@ impl DictationView {
     }
 
     fn toggle_settings(&mut self) {
+        self.history_confirm_all = false;
         self.state.toggle_panel(Panel::Settings);
         if self.state.settings_open {
             let _ = self.commands.send(DriverCommand::LoadDevices);
@@ -281,6 +282,7 @@ impl DictationView {
     }
 
     fn apply_settings(&mut self, value: SettingsValue) {
+        self.history_confirm_all = false;
         let command = match value {
             SettingsValue::AutoCopy(enabled) => DriverCommand::SetAutoCopy(enabled),
             SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
@@ -326,6 +328,8 @@ impl DictationView {
     }
 
     fn copy_history_entry(&mut self, id: i64, cx: &mut Context<Self>) {
+        // Any action other than the second «Todo» click cancels its confirmation.
+        self.history_confirm_all = false;
         let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
             return;
         };
@@ -340,6 +344,7 @@ impl DictationView {
     }
 
     fn view_history_entry(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_confirm_all = false;
         // Keep the edits of the entry that was open before switching (S12).
         self.save_current_edit(cx);
         let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
@@ -371,6 +376,7 @@ impl DictationView {
     }
 
     fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_confirm_all = false;
         match action {
             Action::Grab | Action::Stop => self.toggle(),
             Action::Retry => self.retry(),

@@ -62,6 +62,9 @@ struct CleanupRequest {
     /// History rows to delete once the files are gone (S4); empty for an
     /// audio-only cleanup.
     history_ids: Vec<i64>,
+    /// Each planned row with its audio path: a row is only deleted once its
+    /// planned audio is gone, so a failed deletion never orphans a WAV.
+    history_rows: Vec<(i64, PathBuf)>,
 }
 
 /// What a cleanup deleted, for logging and the manual failure notice (S9).
@@ -441,6 +444,7 @@ impl Driver {
                 plan,
                 manual: mode == CleanupMode::Manual,
                 history_ids: Vec::new(),
+                history_rows: Vec::new(),
             };
             match self.cleanup.send(request) {
                 Ok(()) => queued = true,
@@ -499,7 +503,7 @@ impl Driver {
             && cleanup.is_manual()
         {
             let _ = self.events.send(DriverEvent::Notice(format!(
-                "No se pudieron revisar los audios del historial ({problem}); las entradas se borran igualmente."
+                "No se pudieron revisar los audios del historial ({problem}); no se borró ninguna entrada."
             )));
         }
         if plan.is_empty() {
@@ -511,10 +515,16 @@ impl Driver {
             ?cleanup,
             "limpiando historial"
         );
+        let history_rows = items
+            .iter()
+            .filter(|item| plan.ids.contains(&item.id))
+            .map(|item| (item.id, item.audio_path.clone()))
+            .collect();
         let request = CleanupRequest {
             plan: CleanupPlan { audios: plan.audios },
             manual: cleanup.is_manual(),
             history_ids: plan.ids,
+            history_rows,
         };
         if let Err(err) = self.cleanup.send(request) {
             warn!(error = %err, "no se pudo encolar la limpieza del historial");
@@ -553,6 +563,9 @@ impl Driver {
                     "no se pudo canonicalizar la carpeta de grabaciones para limpiar el historial"
                 );
                 plan.audios.clear();
+                // Without the folder a row's audio cannot be deleted; deleting
+                // the row anyway would orphan the WAV (review R3-001/R4).
+                plan.ids.clear();
                 return (
                     plan,
                     Some(format!("no se pudo revisar la carpeta de grabaciones ({err})")),
@@ -579,10 +592,10 @@ impl Driver {
         if outcome.manual {
             let notice = match (outcome.failed > 0, rows_failed > 0) {
                 (true, true) => Some(
-                    "No se pudieron borrar algunos audios ni algunas entradas del historial; revisá los permisos.",
+                    "No se pudieron borrar algunos audios ni algunas entradas del historial; revisá los permisos. Las entradas cuyo audio no se borró se conservan.",
                 ),
                 (true, false) => Some(
-                    "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones.",
+                    "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones. Sus entradas se conservan en el historial.",
                 ),
                 (false, true) => Some("No se pudieron borrar algunas entradas del historial."),
                 (false, false) => None,
@@ -1415,16 +1428,34 @@ fn delete_planned(plan: &CleanupPlan) -> (usize, usize, u64) {
     (deleted, failed, deleted_bytes)
 }
 
+/// Rows that may be deleted after a cleanup: a row whose planned audio still
+/// exists (its deletion failed) stays for a later retry; audio that was not
+/// planned (kept on purpose) or is already gone does not hold its row back.
+fn rows_whose_audio_is_gone(rows: &[(i64, PathBuf)], plan: &CleanupPlan) -> Vec<i64> {
+    rows.iter()
+        .filter(|(_, path)| {
+            let planned = plan.audios.iter().any(|audio| &audio.path == path);
+            !(planned && std::fs::symlink_metadata(path).is_ok())
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
 /// Runs cleanups one at a time so two never race on the same files (S5).
 fn cleanup_worker(requests: Receiver<CleanupRequest>, workers: Sender<Worker>) {
     while let Ok(request) = requests.recv() {
         let (deleted, failed, deleted_bytes) = delete_planned(&request.plan);
+        let history_ids = if request.history_rows.is_empty() {
+            request.history_ids
+        } else {
+            rows_whose_audio_is_gone(&request.history_rows, &request.plan)
+        };
         let outcome = CleanupOutcome {
             manual: request.manual,
             deleted,
             failed,
             deleted_bytes,
-            history_ids: request.history_ids,
+            history_ids,
         };
         if workers.send(Worker::Cleanup(outcome)).is_err() {
             break;
@@ -2501,6 +2532,30 @@ mod tests {
         h.finish();
     }
 
+    /// Review R1-F2/R4: a row whose planned audio could not be deleted stays,
+    /// so its WAV is never orphaned; unplanned (kept on purpose) and already
+    /// missing audio does not hold the row back.
+    #[test]
+    fn rows_are_deleted_only_when_their_planned_audio_is_gone() {
+        let h = Harness::new("history-rows-follow-audio");
+        let stuck = h.dir.join("no-se-pudo.wav");
+        let gone = h.dir.join("borrado.wav");
+        let outside = h.dir.join("fuera.wav");
+        std::fs::write(&stuck, b"wav").expect("audio que no se pudo borrar");
+        std::fs::write(&outside, b"wav").expect("audio fuera, no planificado");
+        let plan = CleanupPlan {
+            audios: [(1, &stuck), (2, &gone)]
+                .into_iter()
+                .map(|(id, path)| eco_core::DeletableAudio { id, path: path.clone() })
+                .collect(),
+        };
+        let rows = vec![(1, stuck.clone()), (2, gone.clone()), (3, outside.clone())];
+
+        assert_eq!(rows_whose_audio_is_gone(&rows, &plan), vec![2, 3]);
+        assert!(stuck.exists(), "el archivo que no se pudo borrar sigue ahí");
+        h.finish();
+    }
+
     #[test]
     fn a_failed_manual_history_cleanup_shows_a_spanish_notice() {
         let mut h = Harness::new("history-failure-notice");
@@ -2603,9 +2658,12 @@ mod tests {
 
         h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
 
-        let request = cleanup_rx.try_recv().expect("limpieza encolada");
-        assert_eq!(request.history_ids, vec![id], "las filas se borran igual");
-        assert!(request.plan.audios.is_empty(), "sin carpeta no hay audio borrable");
+        assert!(
+            cleanup_rx.try_recv().is_err(),
+            "sin poder revisar la carpeta no se borra ninguna fila (review R3-001/R4)"
+        );
+        let history = h.driver.history.as_ref().expect("historial");
+        assert!(history.get(id).expect("leer").is_some());
         assert!(
             h.notices()
                 .iter()
