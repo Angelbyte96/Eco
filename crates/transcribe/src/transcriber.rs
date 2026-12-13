@@ -1,6 +1,8 @@
 //! Whisper wrapper: Spanish, fixed language, VAD-filtered input.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -9,10 +11,22 @@ use eco_dsp::WHISPER_SAMPLE_RATE;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::TranscribeError;
-use crate::vad::{FilterConfig, SileroVad, filter_speech};
+use crate::vad::{
+    FilterConfig, SileroVad, extract_speech, extracted_len, group_spans, seconds_to_samples, speech_spans,
+};
 
 /// Language Whisper is forced to use.
 pub const LANGUAGE: &str = "es";
+
+/// Longest audio handed to a single Whisper call, in seconds.
+///
+/// Whisper works in 30 s windows and, inside one call, feeds the text of the
+/// previous window back as a prompt. Over a long dictation that carried prompt
+/// made the model loop on the last sentence ("... a detener la grabación" five
+/// times in a 2 min 18 s dictation). The speech is decoded in independent
+/// chunks instead: every chunk fits a single window and gets a fresh decoder
+/// state, which also bounds the cost of one call.
+pub const CHUNK_SECONDS: f32 = 25.0;
 
 /// Biases Whisper towards Spanish punctuation and capitalization.
 const INITIAL_PROMPT: &str = "Hola, ¿cómo estás? Esto es un dictado en español, con puntuación correcta.";
@@ -117,17 +131,21 @@ impl Transcriber {
 
         on_progress(Progress::DetectingSpeech);
         let segments = self.vad.detect(samples)?;
-        let speech = filter_speech(samples, &segments, WHISPER_SAMPLE_RATE, &self.filter);
+        let joiner = seconds_to_samples(self.filter.joiner_seconds, WHISPER_SAMPLE_RATE);
+        let spans = speech_spans(samples.len(), &segments, WHISPER_SAMPLE_RATE, &self.filter);
+        let chunks = group_spans(&spans, seconds_to_samples(CHUNK_SECONDS, WHISPER_SAMPLE_RATE), joiner);
+        let speech: usize = chunks.iter().map(|chunk| extracted_len(chunk, joiner)).sum();
         tracing::info!(
             segments = segments.len(),
+            chunks = chunks.len(),
             audio_s = audio.as_secs_f32(),
-            speech_s = samples_to_duration(speech.len()).as_secs_f32(),
+            speech_s = samples_to_duration(speech).as_secs_f32(),
             "VAD aplicado"
         );
         if cancel.is_cancelled() {
             return Err(TranscribeError::Cancelled);
         }
-        if speech.is_empty() {
+        if speech == 0 {
             on_progress(Progress::Transcribing(100));
             return Ok(Transcript {
                 text: String::new(),
@@ -137,10 +155,54 @@ impl Transcriber {
             });
         }
 
-        let mut state = self
-            .whisper
-            .create_state()
-            .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
+        let reporter = Reporter {
+            on_progress: Rc::new(RefCell::new(on_progress)),
+            chunks: chunks.len(),
+        };
+        let mut parts = Vec::new();
+        for (index, chunk) in chunks.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(TranscribeError::Cancelled);
+            }
+            let chunk_audio = extract_speech(samples, chunk, joiner);
+            // A fresh state per chunk: whisper.cpp never sees a previous
+            // window's text, which is what it echoed back.
+            let mut state = self
+                .whisper
+                .create_state()
+                .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
+            let params = self.chunk_params(index, &reporter);
+            state
+                .full(params, &chunk_audio)
+                .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
+            if cancel.is_cancelled() {
+                return Err(TranscribeError::Cancelled);
+            }
+            for segment in state.as_iter() {
+                let text = segment
+                    .to_str_lossy()
+                    .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
+                tracing::debug!(chunk = index + 1, text = %text.trim(), "segmento");
+                parts.push(text.trim().to_owned());
+            }
+        }
+        Ok(Transcript {
+            text: join_segments(&parts),
+            audio,
+            speech: samples_to_duration(speech),
+            elapsed: started.elapsed(),
+        })
+    }
+
+    /// Parameters for one chunk: the same model knobs every time, with progress
+    /// reported for the whole recording.
+    ///
+    /// No abort callback: `whisper-rs`'s `set_abort_callback_safe` hands its
+    /// trampoline a boxed closure where it expects the closure itself, so
+    /// whisper.cpp read garbage and stopped at random with "failed to encode"
+    /// (error -6). Cancellation is checked between chunks instead, and
+    /// [`CHUNK_SECONDS`] bounds how long one chunk can take.
+    fn chunk_params(&self, index: usize, reporter: &Reporter) -> FullParams<'_, '_> {
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
             beam_size: 5,
             patience: -1.0,
@@ -153,32 +215,31 @@ impl Transcriber {
         params.set_print_realtime(false);
         params.set_print_special(false);
         params.set_print_timestamps(false);
-        let cancel_flag = cancel.clone();
-        params.set_abort_callback_safe(move || cancel_flag.is_cancelled());
-        params.set_progress_callback_safe(move |p: i32| {
-            on_progress(Progress::Transcribing(p.clamp(0, 100) as u8));
-        });
-
-        let result = state.full(params, &speech);
-        if cancel.is_cancelled() {
-            return Err(TranscribeError::Cancelled);
-        }
-        result.map_err(|e| TranscribeError::Whisper(e.to_string()))?;
-
-        let mut parts = Vec::new();
-        for segment in state.as_iter() {
-            let text = segment
-                .to_str_lossy()
-                .map_err(|e| TranscribeError::Whisper(e.to_string()))?;
-            parts.push(text.trim().to_owned());
-        }
-        Ok(Transcript {
-            text: join_segments(&parts),
-            audio,
-            speech: samples_to_duration(speech.len()),
-            elapsed: started.elapsed(),
-        })
+        let progress_reporter = reporter.clone();
+        params.set_progress_callback_safe(move |p: i32| progress_reporter.report(index, p));
+        params
     }
+}
+
+/// Maps whisper's per-chunk progress onto the whole recording.
+#[derive(Clone)]
+struct Reporter {
+    on_progress: Rc<RefCell<dyn FnMut(Progress)>>,
+    chunks: usize,
+}
+
+impl Reporter {
+    fn report(&self, index: usize, percent: i32) {
+        let overall = overall_percent(index, percent, self.chunks);
+        (self.on_progress.borrow_mut())(Progress::Transcribing(overall));
+    }
+}
+
+/// Overall 0-100 percent for chunk `index` (0-based) at `percent` of its own work.
+fn overall_percent(index: usize, percent: i32, chunks: usize) -> u8 {
+    let chunks = u32::try_from(chunks.max(1)).unwrap_or(1);
+    let done = u32::try_from(index).unwrap_or(0).saturating_mul(100) + u32::from(percent.clamp(0, 100) as u8);
+    u8::try_from((done / chunks).min(100)).unwrap_or(100)
 }
 
 fn samples_to_duration(samples: usize) -> Duration {
@@ -208,6 +269,23 @@ mod tests {
     fn join_skips_blank_segments() {
         let parts = vec![" Hola,".into(), "".into(), "  ".into(), "¿qué tal? ".into()];
         assert_eq!(join_segments(&parts), "Hola, ¿qué tal?");
+    }
+
+    #[test]
+    fn overall_progress_spans_every_chunk() {
+        assert_eq!(overall_percent(0, 0, 4), 0);
+        assert_eq!(overall_percent(0, 100, 4), 25);
+        assert_eq!(overall_percent(1, 0, 4), 25);
+        assert_eq!(overall_percent(1, 50, 4), 37);
+        assert_eq!(overall_percent(3, 100, 4), 100);
+        assert_eq!(overall_percent(0, 100, 1), 100);
+    }
+
+    #[test]
+    fn overall_progress_clamps_odd_input() {
+        assert_eq!(overall_percent(0, 120, 2), 50);
+        assert_eq!(overall_percent(0, 50, 0), 50);
+        assert_eq!(overall_percent(9, 100, 2), 100);
     }
 
     #[test]

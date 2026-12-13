@@ -96,10 +96,14 @@ pub fn merge_spans(spans: &[SpeechSpan], pad: usize, merge_gap: usize, total_sam
     merged
 }
 
+/// Length of the audio [`extract_speech`] produces for `spans`.
+pub fn extracted_len(spans: &[SpeechSpan], joiner: usize) -> usize {
+    spans.iter().map(SpeechSpan::len).sum::<usize>() + joiner * spans.len().saturating_sub(1)
+}
+
 /// Concatenates the samples of `spans`, separated by `joiner` samples of silence.
 pub fn extract_speech(samples: &[f32], spans: &[SpeechSpan], joiner: usize) -> Vec<f32> {
-    let total: usize = spans.iter().map(SpeechSpan::len).sum::<usize>() + joiner * spans.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(extracted_len(spans, joiner));
     for (i, span) in spans.iter().enumerate() {
         if i > 0 {
             out.extend(std::iter::repeat_n(0.0, joiner));
@@ -111,12 +115,74 @@ pub fn extract_speech(samples: &[f32], spans: &[SpeechSpan], joiner: usize) -> V
     out
 }
 
+/// Number of samples `seconds` of audio take at `sample_rate`.
+pub fn seconds_to_samples(seconds: f32, sample_rate: u32) -> usize {
+    (f64::from(seconds.max(0.0)) * f64::from(sample_rate)).round() as usize
+}
+
+/// Padded, merged speech spans for a clip: exactly what gets transcribed.
+pub fn speech_spans(total_samples: usize, segments: &[(f32, f32)], sample_rate: u32, config: &FilterConfig) -> Vec<SpeechSpan> {
+    let spans = spans_from_centiseconds(segments, sample_rate, total_samples);
+    merge_spans(
+        &spans,
+        seconds_to_samples(config.pad_seconds, sample_rate),
+        seconds_to_samples(config.merge_gap_seconds, sample_rate),
+        total_samples,
+    )
+}
+
 /// Full filtering step: raw centisecond segments in, speech-only audio out.
 pub fn filter_speech(samples: &[f32], segments: &[(f32, f32)], sample_rate: u32, config: &FilterConfig) -> Vec<f32> {
-    let secs = |s: f32| (f64::from(s.max(0.0)) * f64::from(sample_rate)).round() as usize;
-    let spans = spans_from_centiseconds(segments, sample_rate, samples.len());
-    let merged = merge_spans(&spans, secs(config.pad_seconds), secs(config.merge_gap_seconds), samples.len());
-    extract_speech(samples, &merged, secs(config.joiner_seconds))
+    let merged = speech_spans(samples.len(), segments, sample_rate, config);
+    extract_speech(samples, &merged, seconds_to_samples(config.joiner_seconds, sample_rate))
+}
+
+/// Splits spans longer than `limit` into consecutive pieces of at most `limit`
+/// samples. Order is preserved and every sample stays in exactly one piece.
+pub fn split_long_spans(spans: &[SpeechSpan], limit: usize) -> Vec<SpeechSpan> {
+    let limit = limit.max(1);
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans {
+        let mut start = span.start;
+        while start < span.end {
+            let end = start.saturating_add(limit).min(span.end);
+            out.push(SpeechSpan { start, end });
+            start = end;
+        }
+    }
+    out
+}
+
+/// Groups speech spans into the audio handed to a single Whisper call.
+///
+/// Each chunk is a list of consecutive spans whose concatenation, including the
+/// `joiner` silences, stays within `limit` samples; a span longer than `limit`
+/// is split first. Chunks keep the input order, and no sample is lost or
+/// duplicated, so transcribing every chunk in order covers the whole speech.
+pub fn group_spans(spans: &[SpeechSpan], limit: usize, joiner: usize) -> Vec<Vec<SpeechSpan>> {
+    let limit = limit.max(joiner.saturating_add(1));
+    let mut chunks: Vec<Vec<SpeechSpan>> = Vec::new();
+    let mut current: Vec<SpeechSpan> = Vec::new();
+    let mut current_len = 0usize;
+    for span in split_long_spans(spans, limit) {
+        if current.is_empty() {
+            current_len = span.len();
+            current.push(span);
+            continue;
+        }
+        let grown = current_len.saturating_add(joiner).saturating_add(span.len());
+        if grown > limit {
+            chunks.push(std::mem::take(&mut current));
+            current_len = span.len();
+        } else {
+            current_len = grown;
+        }
+        current.push(span);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
 /// Silero VAD model loaded through whisper.cpp.
@@ -226,5 +292,86 @@ mod tests {
         assert_eq!(out.len(), (2.7 * rate as f32).round() as usize);
         let speech = out.iter().filter(|s| **s == 0.5).count();
         assert_eq!(speech, 2 * rate as usize, "all speech samples are kept");
+    }
+
+    // --- chunk grouping: one Whisper call per chunk -----------------------
+
+    fn flatten(chunks: &[Vec<SpeechSpan>]) -> Vec<SpeechSpan> {
+        chunks.iter().flatten().copied().collect()
+    }
+
+    #[test]
+    fn group_keeps_every_chunk_within_the_limit() {
+        let spans = [span(0, 20), span(100, 120), span(200, 260), span(400, 410)];
+        let chunks = group_spans(&spans, 50, 5);
+        assert!(chunks.len() >= 2, "spans must not all fit in one chunk");
+        for chunk in &chunks {
+            assert!(extracted_len(chunk, 5) <= 50, "chunk too long: {chunk:?}");
+        }
+    }
+
+    #[test]
+    fn group_preserves_order_without_losing_or_duplicating_samples() {
+        let spans = [span(0, 20), span(100, 120), span(200, 260), span(400, 410)];
+        let chunks = group_spans(&spans, 50, 5);
+        assert_eq!(flatten(&chunks), split_long_spans(&spans, 50));
+        let before: usize = spans.iter().map(SpeechSpan::len).sum();
+        let after: usize = flatten(&chunks).iter().map(SpeechSpan::len).sum();
+        assert_eq!(before, after, "no sample is lost or duplicated");
+    }
+
+    #[test]
+    fn group_splits_a_single_span_longer_than_the_limit() {
+        let chunks = group_spans(&[span(0, 120)], 50, 5);
+        assert_eq!(
+            chunks,
+            vec![vec![span(0, 50)], vec![span(50, 100)], vec![span(100, 120)]]
+        );
+        for chunk in &chunks {
+            assert!(chunk.iter().all(|s| s.len() <= 50));
+            assert!(extracted_len(chunk, 5) <= 50);
+        }
+    }
+
+    #[test]
+    fn group_counts_the_joiner_in_the_budget() {
+        // 40 + 5 (joiner) + 40 = 85 > 80, so the second span starts a new chunk.
+        let chunks = group_spans(&[span(0, 40), span(100, 140)], 80, 5);
+        assert_eq!(chunks, vec![vec![span(0, 40)], vec![span(100, 140)]]);
+        // Without the joiner both would fit.
+        assert_eq!(group_spans(&[span(0, 40), span(100, 140)], 80, 0).len(), 1);
+    }
+
+    #[test]
+    fn group_keeps_a_short_clip_in_one_chunk() {
+        let chunks = group_spans(&[span(10, 30), span(60, 90)], 480_000, 4_800);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(extracted_len(&chunks[0], 4_800), 30 + 4_800 + 20);
+    }
+
+    #[test]
+    fn group_of_no_speech_is_empty() {
+        assert!(group_spans(&[], 480_000, 4_800).is_empty());
+    }
+
+    #[test]
+    fn group_never_panics_on_a_degenerate_limit() {
+        // A limit below the joiner still yields usable, ordered chunks.
+        let chunks = group_spans(&[span(0, 4), span(10, 14)], 1, 8);
+        assert_eq!(flatten(&chunks), split_long_spans(&[span(0, 4), span(10, 14)], 9));
+        assert!(chunks.iter().all(|c| extracted_len(c, 8) <= 9));
+    }
+
+    #[test]
+    fn speech_spans_match_the_filtered_audio() {
+        let rate = 16_000;
+        let samples = vec![0.5_f32; 10 * rate as usize];
+        let config = FilterConfig { pad_seconds: 0.1, merge_gap_seconds: 0.5, joiner_seconds: 0.3 };
+        let spans = speech_spans(samples.len(), &[(100.0, 200.0), (800.0, 900.0)], rate, &config);
+        assert_eq!(spans, vec![span(14_400, 33_600), span(126_400, 145_600)]);
+        assert_eq!(
+            extracted_len(&spans, seconds_to_samples(0.3, rate)),
+            filter_speech(&samples, &[(100.0, 200.0), (800.0, 900.0)], rate, &config).len()
+        );
     }
 }

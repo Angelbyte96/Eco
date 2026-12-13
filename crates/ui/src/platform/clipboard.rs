@@ -10,15 +10,33 @@ pub trait Clipboard: Send + Sync {
     fn set_text(&self, text: &str) -> Result<(), String>;
 }
 
-/// arboard-backed clipboard; a new handle per call keeps it thread-safe.
+/// arboard-backed clipboard.
+///
+/// On Linux the process that copied must stay alive as the selection owner to
+/// serve later pastes; dropping the `arboard::Clipboard` right after
+/// `set_text` can clear the selection. One handle therefore lives for the
+/// whole process, shared by the window and the notification action.
 pub struct SystemClipboard;
+
+#[cfg(target_os = "linux")]
+static OWNER: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 
 impl Clipboard for SystemClipboard {
     fn set_text(&self, text: &str) -> Result<(), String> {
         #[cfg(target_os = "linux")]
         {
-            let mut clipboard =
-                arboard::Clipboard::new().map_err(|err| format!("no se pudo abrir el portapapeles: {err}"))?;
+            let mut owner = OWNER
+                .lock()
+                .map_err(|_| "el portapapeles quedó en un estado inválido".to_string())?;
+            if owner.is_none() {
+                *owner = Some(
+                    arboard::Clipboard::new()
+                        .map_err(|err| format!("no se pudo abrir el portapapeles: {err}"))?,
+                );
+            }
+            let clipboard = owner
+                .as_mut()
+                .ok_or_else(|| "no se pudo abrir el portapapeles".to_string())?;
             clipboard
                 .set_text(text)
                 .map_err(|err| format!("no se pudo copiar al portapapeles: {err}"))

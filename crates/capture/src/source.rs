@@ -1,6 +1,6 @@
 //! The OS-agnostic capture trait.
 
-use crate::CaptureError;
+use crate::{CaptureError, DeviceChoice};
 
 /// Sample layout of a capture stream. Samples are always interleaved `f32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,4 +32,15 @@ pub trait AudioSource: Send {
     fn name(&self) -> String;
     fn start(&mut self, events: flume::Sender<SourceEvent>) -> Result<StreamFormat, CaptureError>;
     fn stop(&mut self);
+
+    /// Moves a running capture to another device without ending the session (S21).
+    ///
+    /// Returns the name of the device now in use. When the new device cannot be
+    /// opened the error is returned and the previous device keeps delivering
+    /// audio, so nothing already written is lost. Backends that cannot change
+    /// device while running keep the default implementation.
+    fn switch_device(&mut self, choice: DeviceChoice) -> Result<String, CaptureError> {
+        let _ = choice;
+        Err(CaptureError::NotSwitchable)
+    }
 }
