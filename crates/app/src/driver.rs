@@ -76,6 +76,8 @@ struct CleanupOutcome {
     deleted_bytes: u64,
     /// Planned history rows, deleted on the driver thread after the files (S4).
     history_ids: Vec<i64>,
+    /// Planned rows kept because their audio could not be deleted.
+    kept_rows: usize,
 }
 
 /// History entries safe to plan, paths that must stay protected and an optional
@@ -594,8 +596,11 @@ impl Driver {
                 (true, true) => Some(
                     "No se pudieron borrar algunos audios ni algunas entradas del historial; revisá los permisos. Las entradas cuyo audio no se borró se conservan.",
                 ),
-                (true, false) => Some(
+                (true, false) if outcome.kept_rows > 0 => Some(
                     "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones. Sus entradas se conservan en el historial.",
+                ),
+                (true, false) => Some(
+                    "No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones.",
                 ),
                 (false, true) => Some("No se pudieron borrar algunas entradas del historial."),
                 (false, false) => None,
@@ -1429,13 +1434,14 @@ fn delete_planned(plan: &CleanupPlan) -> (usize, usize, u64) {
 }
 
 /// Rows that may be deleted after a cleanup: a row whose planned audio still
-/// exists (its deletion failed) stays for a later retry; audio that was not
+/// exists or cannot even be inspected stays for a later retry; audio that was not
 /// planned (kept on purpose) or is already gone does not hold its row back.
 fn rows_whose_audio_is_gone(rows: &[(i64, PathBuf)], plan: &CleanupPlan) -> Vec<i64> {
     rows.iter()
         .filter(|(_, path)| {
             let planned = plan.audios.iter().any(|audio| &audio.path == path);
-            !(planned && std::fs::symlink_metadata(path).is_ok())
+            let gone = matches!(std::fs::symlink_metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound);
+            !planned || gone
         })
         .map(|(id, _)| *id)
         .collect()
@@ -1445,17 +1451,20 @@ fn rows_whose_audio_is_gone(rows: &[(i64, PathBuf)], plan: &CleanupPlan) -> Vec<
 fn cleanup_worker(requests: Receiver<CleanupRequest>, workers: Sender<Worker>) {
     while let Ok(request) = requests.recv() {
         let (deleted, failed, deleted_bytes) = delete_planned(&request.plan);
+        let planned_rows = request.history_ids.len();
         let history_ids = if request.history_rows.is_empty() {
             request.history_ids
         } else {
             rows_whose_audio_is_gone(&request.history_rows, &request.plan)
         };
+        let kept_rows = planned_rows.saturating_sub(history_ids.len());
         let outcome = CleanupOutcome {
             manual: request.manual,
             deleted,
             failed,
             deleted_bytes,
             history_ids,
+            kept_rows,
         };
         if workers.send(Worker::Cleanup(outcome)).is_err() {
             break;
@@ -1958,12 +1967,35 @@ mod tests {
             failed: 2,
             deleted_bytes: 0,
             history_ids: Vec::new(),
+            kept_rows: 0,
         });
-        assert!(
-            h.notices()
-                .iter()
-                .any(|notice| notice.contains("No se pudieron borrar"))
+        // Review R3-001: the audio-only notice keeps its original wording.
+        assert_eq!(
+            h.notices(),
+            vec!["No se pudieron borrar algunos audios; revisá los permisos de la carpeta de grabaciones.".to_string()]
         );
+        h.finish();
+    }
+
+    /// Review R4-ORPHAN-STAT: only a missing file proves the audio is gone; a
+    /// path that cannot even be inspected keeps its row.
+    #[cfg(unix)]
+    #[test]
+    fn an_uninspectable_planned_audio_keeps_its_row() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let h = Harness::new("history-uninspectable-audio");
+        let locked = h.dir.join("bloqueada");
+        std::fs::create_dir(&locked).expect("carpeta");
+        let audio = locked.join("audio.wav");
+        std::fs::write(&audio, b"wav").expect("audio");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("quitar permisos");
+        let plan = CleanupPlan {
+            audios: vec![eco_core::DeletableAudio { id: 1, path: audio.clone() }],
+        };
+        let kept = rows_whose_audio_is_gone(&[(1, audio)], &plan);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("restaurar permisos");
+        assert!(kept.is_empty(), "sin poder revisar el audio, la fila se conserva");
         h.finish();
     }
 
@@ -1976,6 +2008,7 @@ mod tests {
             failed: 2,
             deleted_bytes: 0,
             history_ids: Vec::new(),
+            kept_rows: 0,
         });
         assert!(h.notices().is_empty());
         h.finish();
@@ -2441,6 +2474,7 @@ mod tests {
             failed,
             deleted_bytes: bytes,
             history_ids: request.history_ids,
+            kept_rows: 0,
         });
 
         assert!(!old.exists(), "el audio viejo se borra con su fila");
@@ -2490,6 +2524,7 @@ mod tests {
             failed: 0,
             deleted_bytes: 0,
             history_ids: request.history_ids,
+            kept_rows: 0,
         });
 
         assert!(outside.exists(), "el archivo fuera de la carpeta queda");
@@ -2524,6 +2559,7 @@ mod tests {
             failed,
             deleted_bytes: bytes,
             history_ids: request.history_ids,
+            kept_rows: 0,
         });
 
         let history = h.driver.history.as_ref().expect("historial");
@@ -2565,6 +2601,7 @@ mod tests {
             failed: 0,
             deleted_bytes: 0,
             history_ids: vec![42],
+            kept_rows: 0,
         });
         assert!(
             h.notices()
@@ -2584,6 +2621,7 @@ mod tests {
             failed: 0,
             deleted_bytes: 0,
             history_ids: vec![42],
+            kept_rows: 0,
         });
         assert!(h.notices().is_empty());
         h.finish();
