@@ -11,6 +11,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseUpEvent, Task, Window, WindowBounds, WindowOptions, div, px, rgb, size,
 };
+use std::sync::{Arc, Mutex};
+
 use tracing::{error, info};
 
 use crate::editor::TextEditor;
@@ -23,7 +25,13 @@ pub struct UiChannels {
 }
 
 /// Opens the dictation window and blocks until it is closed.
+///
+/// Returns an error when the window cannot be opened: the application quits
+/// instead of lingering without a window while the caller still owns the IPC
+/// socket and the driver.
 pub fn run(channels: UiChannels) -> anyhow::Result<()> {
+    let open_failure: Arc<Mutex<Option<String>>> = Arc::default();
+    let failure_slot = Arc::clone(&open_failure);
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _window| {
             if cx.windows().is_empty() {
@@ -46,16 +54,26 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
             |_window, cx| cx.new(|cx| DictationView::new(channels, cx)),
         );
         // S15: the model loads in the background once the window is on screen.
-        cx.spawn(async move |_cx| match opening.await {
+        cx.spawn(async move |cx| match opening.await {
             Ok(_) => {
                 let _ = load_commands.send(DriverCommand::StartModelLoad);
             }
-            Err(err) => error!(%err, "no se pudo abrir la ventana de Eco"),
+            Err(err) => {
+                error!(%err, "no se pudo abrir la ventana de Eco");
+                if let Ok(mut slot) = failure_slot.lock() {
+                    *slot = Some(err.to_string());
+                }
+                cx.update(|cx| cx.quit());
+            }
         })
         .detach();
         cx.activate(true);
     });
-    Ok(())
+    let failure = open_failure.lock().ok().and_then(|mut slot| slot.take());
+    match failure {
+        Some(reason) => Err(anyhow::anyhow!("no se pudo abrir la ventana de Eco: {reason}")),
+        None => Ok(()),
+    }
 }
 
 /// The dictation card.
