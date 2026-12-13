@@ -24,6 +24,7 @@ Project/binary name: `eco` (data in `~/.local/share/eco/`). License: MIT OR Apac
 - S16 Tests: "Tests unitarios para: máquina de estados de la sesión, remuestreo, filtrado VAD, historial. Un test de integración que transcriba un WAV corto de ejemplo en español (marcado `#[ignore]` si requiere el modelo)."
 - S17 Out of scope: "Modo Entorno (audio del sistema, mute, pistas separadas), modo Convertir, Windows, empaquetado (.deb/AppImage). Solo deja los traits y módulos vacíos o documentados para que encajen después."
 - S18 Process: "Al final de cada paso: `cargo build`, `cargo clippy -- -D warnings`, `cargo test`, y dime cómo probarlo manualmente." / README with apt deps, model download, shortcut setup, usage.
+- S20 Acceleration setting (user, 2026-12-13, L11): "supongo que en la UI podré seleccionar que use la GPU no?" → approved: settings option "Aceleración: Automática / CPU / GPU", shown only when built with `cuda`; Automática uses GPU and falls back to CPU (with a visible notice) if GPU init fails.
 - S19 Acceptance: "Desde cualquier app, pulso mi atajo, hablo 2 minutos con pausas largas, vuelvo a pulsar el atajo, y en segundos recibo una notificación "Transcripción lista". La app muestra el check, puedo ver y corregir el texto en español, copiarlo, y queda guardado en el historial. Nunca se cortó la grabación por mis pausas."
 
 ## Tasks
@@ -32,7 +33,7 @@ Project/binary name: `eco` (data in `~/.local/share/eco/`). License: MIT OR Apac
 - [x] T2 S4 S5 S16(resample, VAD, integration) — Transcribe WAV with whisper-rs + VAD from CLI; model download with checksum — inline — commit: 499f796 + fix 650a067
 - [ ] T3 S6 — IPC Unix socket + `eco toggle-dictado` — inline — commit: pending
 - [ ] T4 S7 S8 S14 S15 — GPUI UI with the three states — inline — commit: pending
-- [ ] T5 S9-S13 S16(history) S18 S19 — Clipboard, notification, history, settings, README final — inline — commit: pending
+- [ ] T5 S9-S13 S16(history) S20 S18 S19 — Clipboard, notification, history, settings, README final — inline — commit: pending
 
 ## Log
 
@@ -46,3 +47,4 @@ Project/binary name: `eco` (data in `~/.local/share/eco/`). License: MIT OR Apac
 - L8 T2 verified 2026-12-13: new crate eco-transcribe (models: .part download + size + SHA-256 then rename; vad: Silero via whisper.cpp + pure span merge/extract; transcriber: large-v3-turbo, language es, beam 5, progress + cancel; audio: WAV → 16 kHz mono). CLI `eco models download|status`, `eco transcribe <wav>`; feature `cuda`. Build, clippy -D warnings, tests (dsp 9, core 19, capture 5, transcribe 18) green; ignored integration test passes on LibriVox PD fixture (Quevedo, 17.5 s + injected 8 s pause). Full 86 s poem: CPU 45 s, CUDA 2.8 s. Build needs `PKG_CONFIG=/usr/bin/pkg-config` (Homebrew pkg-config on PATH).
 - L9 T2 review: independent verify PASS S4 S5 S15 S16. Native RDD review (risk/resilience/reliability) required one correction R4-001 (concurrent downloads shared the same `.part`) → fixed in 650a067 with per-install unique temp file + atomic persist; RED observed on old code, GREEN after; review approved and acknowledged (lineage review-c3fc8aa8f6338b3b). Slice boundary: T1+T2 ≈ 3.3k authored lines on the branch; split delivery when publishing.
 - L10 Follow-ups (non-blocking advisories): (a) `is_installed` checks size only — add `eco models verify` or re-hash on mismatch/load failure (R1-001/R3-001/R4-002); (b) with `cuda`, fall back to CPU if GPU init fails (R4-003); (c) resume interrupted downloads with HTTP Range (R4-004); (d) `eco transcribe` should open the WAV before loading the model (R3-003); (e) integration test should also assert silence → empty text (R3-002; verifier drafted `silence_produces_no_text`); (f) `models status` should not create dirs.
+- L11 User (verbatim): "Listo, funciona, pero usó la CPU, supongo que en la UI podré seleccionar que use la GPU no?" — manual test OK (17.5 s audio, transcribed on CPU in 10.9 s). Decision: add S20 to T5 (chosen option "Sí, en T5 con los ajustes"); T3 continues now.
