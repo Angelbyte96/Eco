@@ -1,0 +1,27 @@
+[package]
+name = "eco-transcribe"
+description = "Whisper transcription with VAD and model management."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Offload Whisper to an NVIDIA GPU (requires the CUDA toolkit at build time).
+cuda = ["whisper-rs/cuda"]
+
+[dependencies]
+eco-dsp.workspace = true
+whisper-rs = { version = "0.16", features = ["tracing_backend"] }
+ureq = "3"
+sha2 = "0.10"
+hex = "0.4"
+hound.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

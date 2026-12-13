@@ -9,8 +9,8 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 | Paso | Contenido | Estado |
 |---|---|---|
 | a | Workspace + captura de micrófono a WAV (`eco record`) | ✅ |
-| b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ⏳ |
-| c | IPC y `eco toggle-dictado` | ⏳ |
+| b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ✅ |
+| c | IPC y `eco toggle-dictado` | ✅ |
 | d | UI en GPUI (Grabando / Transcribiendo / Listo) | ⏳ |
 | e | Portapapeles, notificación, historial y ajustes | ⏳ |
 
@@ -21,6 +21,8 @@ crates/
 ├── core      Lógica sin UI: máquina de estados del dictado, rutas, errores para el usuario
 ├── capture   Trait AudioSource + micrófono (cpal) + grabador WAV sin pérdida
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
+├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
+├── ipc       Socket Unix (modo 0600), protocolo versionado y cliente/servidor de instancia única
 └── app       Binario `eco` (CLI; más adelante también la UI)
 ```
 
@@ -51,8 +53,7 @@ sudo apt install -y nvidia-cuda-toolkit
 Rust estable reciente (probado con 1.99): <https://rustup.rs>.
 
 > **Homebrew en Linux:** si `which pkg-config` apunta a `/home/linuxbrew/...`, ese `pkg-config` no ve las
-> librerías de apt. Compilá con
-> `export PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig`.
+> librerías de apt. Compilá con `export PKG_CONFIG=/usr/bin/pkg-config`.
 
 ## Compilar y probar
 
@@ -60,6 +61,12 @@ Rust estable reciente (probado con 1.99): <https://rustup.rs>.
 cargo build
 cargo clippy --all-targets -- -D warnings
 cargo test
+```
+
+Con GPU NVIDIA (necesita `nvcc`; el VAD sigue en CPU):
+
+```bash
+cargo build --release -p eco --features cuda
 ```
 
 Sin PipeWire se puede compilar con ALSA, que igual llega a PipeWire a través de `pipewire-alsa`:
@@ -80,6 +87,56 @@ RUST_LOG=eco=debug,eco_capture=debug eco record   # con logs detallados
 
 Mientras graba, muestra el cronómetro, un medidor de nivel y el estado del micrófono.
 
+### Modelos y transcripción
+
+```bash
+eco models download              # Whisper large-v3-turbo (~1,6 GB) + Silero VAD, con checksum SHA-256
+eco models status                # qué modelos están instalados
+eco transcribe dictado.wav       # imprime el texto en español por stdout
+```
+
+La descarga se escribe primero en un archivo `.part` y solo se renombra si el tamaño y el SHA-256
+coinciden, así que una descarga cortada o corrupta nunca se usa. Antes de transcribir, el VAD (Silero)
+descarta los silencios: las pausas largas no generan texto inventado. El idioma está fijo en español.
+
+Test de integración (usa los modelos reales y un fragmento de dominio público de LibriVox):
+
+```bash
+cargo test -p eco-transcribe --release -- --ignored
+```
+
+### Dictado por atajo (IPC)
+
+`eco serve` es la instancia sin ventana: escucha en `$XDG_RUNTIME_DIR/eco.sock` (solo tu usuario,
+permisos `0600`) y maneja la sesión de dictado. `eco toggle-dictado` le manda el comando; si no hay
+instancia, la arranca desacoplada y espera hasta 5 s a que escuche. El primer *toggle* empieza a grabar,
+el segundo detiene y transcribe en segundo plano; el texto sale por la salida estándar y los cambios de
+estado van al registro `~/.local/share/eco/serve.log`.
+
+```bash
+eco serve                        # instancia de control (normalmente la arranca el atajo)
+eco toggle-dictado              # empieza o termina un dictado
+```
+
+Si una instancia anterior quedó colgada, el socket huérfano se reemplaza al arrancar; si hay una
+instancia viva, la segunda no se adueña del socket. Para cerrarla se envía `quit` por el socket (lo hará
+el menú de la UI en T4): la instancia responde y borra su socket.
+
+Atajo personalizado en GNOME (Ajustes → Teclado → Atajos personalizados → +), con comandos de una sola
+línea para que zsh no parta el pegado:
+
+```bash
+# Comando del atajo (elige la ruta real de tu binario):
+gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/']"
+gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ name 'Eco: dictado'
+gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ command '/home/TU_USUARIO/.local/bin/eco toggle-dictado'
+gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ binding '<Super>d'
+```
+
+Pulsá el atajo, hablá con las pausas que quieras (la grabación nunca se corta sola) y volvé a pulsarlo:
+el texto queda en `~/.local/share/eco/serve.log` si la instancia se lanzó sola, o en la terminal donde
+corre `eco serve`. La UI de la fase 1 (T4) mostrará el estado y copiará el texto.
+
 ### Prueba manual de reconexión
 
 1. `eco record -o reconexion.wav`
@@ -97,7 +154,8 @@ Mientras graba, muestra el cronómetro, un medidor de nivel y el estado del micr
 | Modelos | `~/.local/share/eco/models/` (se descargan; nunca se suben al repo) |
 | Historial | `~/.local/share/eco/history.sqlite3` |
 | Ajustes | `~/.config/eco/settings.json` |
-| Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` |
+| Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` (permisos `0600`) |
+| Registro del servidor | `~/.local/share/eco/serve.log` |
 
 ## Licencia
 
