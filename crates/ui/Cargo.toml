@@ -1,0 +1,20 @@
+[package]
+name = "eco-ui"
+description = "Ventana de dictado de Eco en GPUI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eco-core.workspace = true
+anyhow.workspace = true
+flume.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+
+[lints]
+workspace = true

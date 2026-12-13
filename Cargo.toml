@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Angelbyte96/Eco"
-rust-version = "1.89"
+rust-version = "1.100"
 
 [workspace.dependencies]
 eco-core = { path = "crates/core" }
@@ -15,6 +15,7 @@ eco-capture = { path = "crates/capture" }
 eco-dsp = { path = "crates/dsp" }
 eco-transcribe = { path = "crates/transcribe" }
 eco-ipc = { path = "crates/ipc" }
+eco-ui = { path = "crates/ui" }
 
 anyhow = "1.0"
 thiserror = "2.0.21"
