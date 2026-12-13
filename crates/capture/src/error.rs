@@ -11,6 +11,10 @@ pub enum CaptureError {
     DeviceBusy,
     #[error("formato de audio no soportado: {0}")]
     UnsupportedFormat(String),
+    #[error("el micrófono elegido no está disponible")]
+    DeviceNotFound(String),
+    #[error("esta fuente de audio no puede cambiar de dispositivo")]
+    NotSwitchable,
     #[error("disco lleno")]
     DiskFull,
     #[error("error del dispositivo de audio: {0}")]

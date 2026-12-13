@@ -216,7 +216,8 @@ impl Driver {
                 self.update_settings(|settings| settings.auto_copy = enabled);
             }
             DriverCommand::SetMicrophone(id) => {
-                self.update_settings(|settings| settings.microphone = id);
+                self.update_settings(|settings| settings.microphone = id.clone());
+                self.switch_active_microphone(id);
             }
             DriverCommand::SetAcceleration(acceleration) => {
                 if self.settings.acceleration == acceleration {
@@ -465,6 +466,42 @@ impl Driver {
                     error: capture_user_error(&err),
                     audio_saved,
                 });
+            }
+        }
+    }
+
+    /// S21: a microphone chosen while recording reaches the running capture;
+    /// any other time the change only applies to the next recording (S13).
+    fn switch_active_microphone(&mut self, microphone: Option<String>) {
+        if !matches!(
+            self.session.state(),
+            DictationState::Recording | DictationState::Reconnecting
+        ) {
+            return;
+        }
+        let Some(mut recorder) = self.recorder.take() else {
+            return;
+        };
+        let choice = microphone.map_or(DeviceChoice::SystemDefault, DeviceChoice::Id);
+        let result = recorder.switch_device(choice);
+        self.recorder = Some(recorder);
+        let was_reconnecting = matches!(self.session.state(), DictationState::Reconnecting);
+        match result {
+            Ok(device) => {
+                info!(device = %device, "micrófono cambiado sin cortar la grabación");
+                if was_reconnecting {
+                    self.apply(Input::DeviceRecovered);
+                }
+                let _ = self.events.send(DriverEvent::Notice(format!(
+                    "Micrófono cambiado a {device}. La grabación continúa."
+                )));
+            }
+            Err(err) => {
+                // S21: the previous device keeps recording; the user must see why.
+                warn!(error = ?err, "no se pudo cambiar de micrófono; sigo con el anterior");
+                let _ = self.events.send(DriverEvent::Notice(format!(
+                    "No se pudo cambiar de micrófono: {err}. La grabación continúa con el anterior."
+                )));
             }
         }
     }
@@ -891,6 +928,8 @@ pub fn capture_user_error(error: &CaptureError) -> UserError {
         CaptureError::DiskFull => UserError::DiskFull,
         CaptureError::DeviceBusy
         | CaptureError::UnsupportedFormat(_)
+        | CaptureError::DeviceNotFound(_)
+        | CaptureError::NotSwitchable
         | CaptureError::Device(_)
         | CaptureError::Internal(_) => UserError::Audio(error.to_string()),
         CaptureError::Io(_) => UserError::Io(error.to_string()),
@@ -939,7 +978,222 @@ fn detail(state: &DictationState) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use eco_capture::{AudioSource, SourceEvent, StreamFormat};
+
     use super::*;
+
+    /// A stand-in microphone that logs switch requests and never touches
+    /// hardware, so the driver can be exercised in isolation (S21).
+    struct FakeMic {
+        switches: Arc<Mutex<Vec<DeviceChoice>>>,
+        fail_switches: bool,
+        sender: Option<Sender<SourceEvent>>,
+    }
+
+    impl AudioSource for FakeMic {
+        fn name(&self) -> String {
+            "mic de prueba".into()
+        }
+
+        fn start(&mut self, events: Sender<SourceEvent>) -> Result<StreamFormat, CaptureError> {
+            self.sender = Some(events);
+            Ok(StreamFormat {
+                sample_rate: 16_000,
+                channels: 1,
+            })
+        }
+
+        fn stop(&mut self) {
+            self.sender = None;
+        }
+
+        fn switch_device(&mut self, choice: DeviceChoice) -> Result<String, CaptureError> {
+            self.switches
+                .lock()
+                .expect("switches")
+                .push(choice);
+            if self.fail_switches {
+                Err(CaptureError::DeviceNotFound("pipewire:roto".into()))
+            } else {
+                Ok("mic nuevo".into())
+            }
+        }
+    }
+
+    /// A driver with isolated folders (outside the worktree) and no model.
+    struct Harness {
+        driver: Driver,
+        events: Receiver<DriverEvent>,
+        switches: Arc<Mutex<Vec<DeviceChoice>>>,
+        dir: PathBuf,
+    }
+
+    impl Harness {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("eco-s21-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("carpeta temporal");
+            let paths = AppPaths::from_roots(&dir.join("data"), &dir.join("config"), None);
+            paths.ensure_dirs().expect("carpetas de Eco");
+            let (_commands, command_rx) = flume::unbounded();
+            let (events, event_rx) = flume::unbounded();
+            let (workers, worker_rx) = flume::unbounded();
+            let driver = Driver {
+                session: Session::new(),
+                paths,
+                commands: command_rx,
+                events,
+                workers,
+                worker_rx,
+                model: Arc::new(Mutex::new(None)),
+                loading: Arc::new(AtomicBool::new(false)),
+                downloading: Arc::new(AtomicBool::new(false)),
+                model_status: ModelStatus::Checking,
+                settings: Settings::default(),
+                history: None,
+                recorder: None,
+                recorder_events: None,
+                last_audio: None,
+                last_duration: None,
+                reload_model: false,
+                mode: DriverMode::Ui,
+                recording_started: None,
+                last_tick: Instant::now(),
+            };
+            Self {
+                driver,
+                events: event_rx,
+                switches: Arc::new(Mutex::new(Vec::new())),
+                dir,
+            }
+        }
+
+        /// Puts the session in `Recording` without executing its effects, then
+        /// records with the fake microphone.
+        fn recording(&mut self, fail_switches: bool) {
+            self.driver.session.handle(Input::Toggle);
+            let mic = FakeMic {
+                switches: Arc::clone(&self.switches),
+                fail_switches,
+                sender: None,
+            };
+            let (tx, rx) = flume::unbounded();
+            let wav = self.driver.paths.new_recording_path("prueba");
+            let recorder = Recorder::start(Box::new(mic), &wav, tx).expect("grabadora");
+            self.driver.recorder = Some(recorder);
+            self.driver.recorder_events = Some(rx);
+        }
+
+        fn switch_requested(&self) -> Vec<DeviceChoice> {
+            self.switches.lock().expect("switches").clone()
+        }
+
+        fn saved_microphone(&self) -> Option<String> {
+            Settings::load(&self.driver.paths.settings_file)
+                .settings
+                .microphone
+        }
+
+        fn notices(&self) -> Vec<String> {
+            self.events
+                .try_iter()
+                .filter_map(|event| match event {
+                    DriverEvent::Notice(message) => Some(message),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Stops the recording and removes the scratch folder outside the worktree.
+        fn finish(self) {
+            let Self { driver, dir, .. } = self;
+            drop(driver);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_microphone_change_while_recording_reaches_the_active_recorder() {
+        let mut h = Harness::new("recording");
+        h.recording(false);
+
+        h.driver
+            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:usb-mic".into())));
+
+        assert_eq!(
+            h.switch_requested(),
+            vec![DeviceChoice::Id("pipewire:usb-mic".into())]
+        );
+        assert_eq!(h.saved_microphone().as_deref(), Some("pipewire:usb-mic"));
+        assert_eq!(h.driver.session.state(), &DictationState::Recording);
+        let notices = h.notices();
+        assert_eq!(
+            notices,
+            vec!["Micrófono cambiado a mic nuevo. La grabación continúa.".to_string()]
+        );
+        h.finish();
+    }
+
+    #[test]
+    fn a_microphone_change_while_idle_only_persists_the_setting() {
+        let mut h = Harness::new("idle");
+
+        h.driver
+            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:usb-mic".into())));
+
+        assert!(h.switch_requested().is_empty(), "no hay grabación que cambiar");
+        assert_eq!(h.saved_microphone().as_deref(), Some("pipewire:usb-mic"));
+        assert_eq!(h.driver.session.state(), &DictationState::Idle);
+        assert!(h.notices().is_empty());
+        h.finish();
+    }
+
+    #[test]
+    fn a_failed_microphone_change_keeps_recording_on_the_previous_device() {
+        let mut h = Harness::new("failure");
+        h.recording(true);
+
+        h.driver
+            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:roto".into())));
+
+        assert_eq!(h.driver.session.state(), &DictationState::Recording);
+        assert_eq!(
+            h.driver.recorder.as_ref().expect("grabadora").device_name(),
+            "mic de prueba"
+        );
+        let notices = h.notices();
+        assert_eq!(
+            notices,
+            vec![
+                "No se pudo cambiar de micrófono: el micrófono elegido no está disponible. La grabación continúa con el anterior."
+                    .to_string()
+            ]
+        );
+        // El ajuste queda guardado: el próximo dictado lo intenta de nuevo.
+        assert_eq!(h.saved_microphone().as_deref(), Some("pipewire:roto"));
+        h.finish();
+    }
+
+    #[test]
+    fn switching_microphone_while_reconnecting_returns_to_recording() {
+        let mut h = Harness::new("reconnecting");
+        h.recording(false);
+        h.driver.session.handle(Input::DeviceLost);
+        assert_eq!(h.driver.session.state(), &DictationState::Reconnecting);
+
+        h.driver
+            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:usb-mic".into())));
+
+        assert_eq!(h.driver.session.state(), &DictationState::Recording);
+        let notices = h.notices();
+        assert!(
+            notices
+                .last()
+                .is_some_and(|notice| notice == "Micrófono cambiado a mic nuevo. La grabación continúa."),
+            "{notices:?}"
+        );
+        h.finish();
+    }
 
     #[test]
     fn state_tokens_are_stable() {

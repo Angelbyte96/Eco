@@ -11,7 +11,7 @@ use std::time::Duration;
 use eco_dsp::StreamResampler;
 use tracing::{error, info, warn};
 
-use crate::{AudioSource, CaptureError, SourceEvent, StreamFormat};
+use crate::{AudioSource, CaptureError, DeviceChoice, SourceEvent, StreamFormat};
 
 /// Status changes reported while recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +111,16 @@ impl Recorder {
 
     pub fn device_name(&self) -> String {
         self.source.name()
+    }
+
+    /// Switches the running capture to another device (S21).
+    ///
+    /// Audio keeps flowing into the same WAV: the source announces the new
+    /// format through [`SourceEvent::FormatChanged`] and the writer converts it
+    /// to the session format, exactly like a reconnection (S3). On failure the
+    /// previous device keeps recording and the error is returned.
+    pub fn switch_device(&mut self, choice: DeviceChoice) -> Result<String, CaptureError> {
+        self.source.switch_device(choice)
     }
 
     /// Stops capturing, writes the remaining audio and finalizes the file.
@@ -296,6 +306,8 @@ fn write_loop(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// A source that delivers a fixed script of events and closes on `stop`.
@@ -327,6 +339,88 @@ mod tests {
         }
     }
 
+    /// A stand-in microphone whose formats and switch outcomes the test scripts
+    /// (S21). `start` hands the test a clone of the event sender so it can push
+    /// audio from "the device" at the right moment.
+    struct SwitchableSource {
+        formats: Vec<StreamFormat>,
+        switches: Arc<Mutex<Vec<DeviceChoice>>>,
+        fail_switches: bool,
+        sender: Option<flume::Sender<SourceEvent>>,
+        shared: Arc<Mutex<Option<flume::Sender<SourceEvent>>>>,
+        index: usize,
+    }
+
+    type SharedSender = Arc<Mutex<Option<flume::Sender<SourceEvent>>>>;
+
+    impl SwitchableSource {
+        fn new(
+            fail_switches: bool,
+            formats: Vec<StreamFormat>,
+        ) -> (Self, Arc<Mutex<Vec<DeviceChoice>>>, SharedSender) {
+            let switches = Arc::new(Mutex::new(Vec::new()));
+            let shared: SharedSender = Arc::new(Mutex::new(None));
+            let source = Self {
+                formats,
+                switches: Arc::clone(&switches),
+                fail_switches,
+                sender: None,
+                shared: Arc::clone(&shared),
+                index: 0,
+            };
+            (source, switches, shared)
+        }
+
+        fn format(&self) -> StreamFormat {
+            self.formats[self.index]
+        }
+
+        fn emit(&self, event: SourceEvent) {
+            if let Some(sender) = &self.sender {
+                let _ = sender.send(event);
+            }
+        }
+    }
+
+    /// The test side of the fake device: pushes audio at the device's format.
+    fn device(shared: &SharedSender) -> flume::Sender<SourceEvent> {
+        shared
+            .lock()
+            .expect("shared")
+            .clone()
+            .expect("the source stored its sender on start")
+    }
+
+    impl AudioSource for SwitchableSource {
+        fn name(&self) -> String {
+            format!("mic-{}", self.index)
+        }
+        fn start(&mut self, events: flume::Sender<SourceEvent>) -> Result<StreamFormat, CaptureError> {
+            if let Ok(mut slot) = self.shared.lock() {
+                *slot = Some(events.clone());
+            }
+            self.sender = Some(events);
+            Ok(self.format())
+        }
+        fn stop(&mut self) {
+            self.sender = None;
+            if let Ok(mut slot) = self.shared.lock() {
+                *slot = None;
+            }
+        }
+        fn switch_device(&mut self, choice: DeviceChoice) -> Result<String, CaptureError> {
+            if let Ok(mut switches) = self.switches.lock() {
+                switches.push(choice);
+            }
+            if self.fail_switches {
+                return Err(CaptureError::NoDevice);
+            }
+            self.index = (self.index + 1).min(self.formats.len() - 1);
+            self.emit(SourceEvent::FormatChanged(self.format()));
+            Ok(self.name())
+        }
+    }
+
     struct FailingSource;
 
     impl AudioSource for FailingSource {
@@ -344,6 +438,101 @@ mod tests {
         let spec = reader.spec();
         let samples = reader.samples::<f32>().map(|s| s.expect("sample")).collect();
         (spec, samples)
+    }
+
+    #[test]
+    fn switching_device_mid_recording_keeps_one_file_and_every_frame() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rec.wav");
+        let session = StreamFormat { sample_rate: 48_000, channels: 2 };
+        let (source, switches, shared) = SwitchableSource::new(false, vec![session, session]);
+        let (tx, _rx) = flume::unbounded();
+        let mut recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
+        let events = device(&shared);
+        events.send(SourceEvent::Samples(vec![0.1; 48_000 * 2])).expect("pre-switch");
+
+        let name = recorder
+            .switch_device(DeviceChoice::Id("pipewire:usb-mic".into()))
+            .expect("el cambio de micrófono funciona en vivo");
+        assert_eq!(name, "mic-1");
+        assert_eq!(recorder.device_name(), "mic-1");
+        events.send(SourceEvent::Samples(vec![0.2; 48_000 * 2])).expect("post-switch");
+        drop(events);
+
+        let summary = recorder.stop().expect("stop");
+        assert_eq!(
+            switches.lock().expect("switches").clone(),
+            vec![DeviceChoice::Id("pipewire:usb-mic".into())]
+        );
+        assert_eq!(summary.frames, 96_000, "un solo archivo con lo de antes y lo de después");
+        assert_eq!(summary.error, None, "no se pierde audio al cambiar de dispositivo");
+        let (spec, samples) = read_wav(&path);
+        assert_eq!((spec.sample_rate, spec.channels), (48_000, 2));
+        assert_eq!(samples.len(), 96_000 * 2);
+        assert!(
+            samples[..96_000].iter().all(|s| (*s - 0.1).abs() < 1e-6),
+            "lo grabado antes del cambio queda intacto"
+        );
+        assert!(
+            samples[96_000..].iter().all(|s| (*s - 0.2).abs() < 1e-6),
+            "el audio del dispositivo nuevo llega al mismo archivo"
+        );
+    }
+
+    #[test]
+    fn switching_to_a_device_with_another_rate_and_channels_converts_to_the_session_format() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rec.wav");
+        let session = StreamFormat { sample_rate: 48_000, channels: 2 };
+        let other = StreamFormat { sample_rate: 44_100, channels: 1 };
+        let (source, _switches, shared) = SwitchableSource::new(false, vec![session, other]);
+        let (tx, _rx) = flume::unbounded();
+        let mut recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
+        let events = device(&shared);
+        events.send(SourceEvent::Samples(vec![0.1; 48_000 * 2])).expect("pre-switch");
+
+        recorder
+            .switch_device(DeviceChoice::SystemDefault)
+            .expect("cambio al predeterminado del sistema");
+        events.send(SourceEvent::Samples(vec![0.3; 44_100])).expect("post-switch");
+        drop(events);
+
+        let summary = recorder.stop().expect("stop");
+        assert_eq!(summary.frames, 96_000, "1 s + 1 s al formato de la sesión");
+        let (spec, samples) = read_wav(&path);
+        assert_eq!((spec.sample_rate, spec.channels), (48_000, 2));
+        assert_eq!(samples.len(), 96_000 * 2);
+        assert!(samples[..96_000].iter().all(|s| (*s - 0.1).abs() < 1e-6));
+        let mid = samples[96_000 + 40_000];
+        assert!((mid - 0.3).abs() < 0.01, "mid = {mid}");
+    }
+
+    #[test]
+    fn a_failed_switch_keeps_the_previous_device_and_reports_the_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rec.wav");
+        let session = StreamFormat { sample_rate: 16_000, channels: 1 };
+        let (source, _switches, shared) = SwitchableSource::new(true, vec![session]);
+        let (tx, _rx) = flume::unbounded();
+        let mut recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
+        let events = device(&shared);
+        events.send(SourceEvent::Samples(vec![0.4; 16_000])).expect("pre-switch");
+
+        let err = recorder
+            .switch_device(DeviceChoice::Id("pipewire:roto".into()))
+            .expect_err("el micrófono elegido no se pudo abrir");
+        assert_eq!(err, CaptureError::NoDevice);
+        assert_eq!(recorder.device_name(), "mic-0", "sigue con el dispositivo anterior");
+        events.send(SourceEvent::Samples(vec![0.4; 8_000])).expect("sigue grabando");
+        drop(events);
+
+        let summary = recorder.stop().expect("stop");
+        assert_eq!(summary.format, session);
+        assert_eq!(summary.frames, 24_000, "el audio posterior al fallo no se pierde ni se convierte");
+        let (spec, samples) = read_wav(&path);
+        assert_eq!((spec.sample_rate, spec.channels), (16_000, 1));
+        assert_eq!(samples.len(), 24_000);
+        assert!(samples.iter().all(|s| (*s - 0.4).abs() < 1e-6));
     }
 
     #[test]
