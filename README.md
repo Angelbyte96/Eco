@@ -11,8 +11,8 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 | a | Workspace + captura de micrófono a WAV (`eco record`) | ✅ |
 | b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ✅ |
 | c | IPC y `eco toggle-dictado` | ✅ |
-| d | UI en GPUI (Grabando / Transcribiendo / Listo) | ⏳ |
-| e | Portapapeles, notificación, historial y ajustes | ⏳ |
+| d | UI en GPUI (Grabando / Transcribiendo / Listo) | ✅ |
+| e | Portapapeles, notificación, historial y ajustes | ✅ |
 
 ## Arquitectura
 
@@ -23,7 +23,9 @@ crates/
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
 ├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
 ├── ipc       Socket Unix (modo 0600), protocolo versionado y cliente/servidor de instancia única
-└── app       Binario `eco` (CLI; más adelante también la UI)
+├── history   Historial de dictados en SQLite (`history.sqlite3`), migraciones y texto editable
+├── ui        Ventana GPUI (presentador, editor multilínea, estados de S7, ajustes)
+└── app       Binario `eco` (CLI y ventana) + driver de dictado compartido con `eco serve`
 ```
 
 Principios:
@@ -50,7 +52,8 @@ sudo apt install -y build-essential pkg-config cmake clang libclang-dev \
 sudo apt install -y nvidia-cuda-toolkit
 ```
 
-Rust estable reciente (probado con 1.99): <https://rustup.rs>.
+El repo fija **Rust 1.100.1** en `rust-toolchain.toml` (rustup lo instala solo la primera vez): <https://rustup.rs>.
+gpui 0.3.0 usa APIs de la biblioteca estándar que todavía no están en 1.99, por eso el pin.
 
 > **Homebrew en Linux:** si `which pkg-config` apunta a `/home/linuxbrew/...`, ese `pkg-config` no ve las
 > librerías de apt. Compilá con `export PKG_CONFIG=/usr/bin/pkg-config`.
@@ -74,6 +77,57 @@ Sin PipeWire se puede compilar con ALSA, que igual llega a PipeWire a través de
 ```bash
 cargo build -p eco --no-default-features
 ```
+
+### GPU (opcional)
+
+La compilación normal usa CPU. Con una GPU NVIDIA:
+
+```bash
+cargo build --release -p eco --features cuda
+```
+
+En esa compilación la ventana muestra **Ajustes → Aceleración**:
+
+- **Automática** (por defecto): intenta la GPU y, si no puede inicializarla, sigue en CPU mostrando
+  el aviso «No se pudo iniciar la GPU; se usa la CPU.».
+- **CPU**: siempre CPU.
+- **GPU**: solo GPU; si el modelo o el driver fallan, el error se muestra en español.
+
+Cambiar la aceleración descarga el modelo de memoria y lo vuelve a cargar en segundo plano, sin
+bloquear la ventana. Sin la feature `cuda` la fila no aparece y el modelo corre en CPU.
+
+## Uso (ventana)
+
+```bash
+eco                              # abre la ventana de dictado (igual que `eco ui`)
+eco ui
+```
+
+La ventana muestra:
+
+- **Listo**: botón **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
+- **Grabando**: punto rojo, cronómetro `mm:ss`, medidor de nivel del micrófono y botón **Detener**.
+  La grabación nunca se corta por silencio.
+- **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
+- **Listo ✓**: check, **Ver transcripción** y **Copiar**. El panel de transcripción es un editor
+  multilínea para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V);
+  lo editado es lo que copia el botón y queda guardado en el historial.
+- **Copiar** deja el texto en el portapapeles (funciona en Wayland con `wayland-data-control`) y el
+  botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
+- **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
+  ventana está tapada o en otra pantalla del escritorio.
+- **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
+  corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada.
+- **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
+  (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire) y, en compilaciones
+  con `cuda`, «Aceleración: Automática / CPU / GPU».
+- **Cargando modelo…** si transcribís antes de que termine la carga en segundo plano.
+- Si faltan los modelos, ofrece **Descargar modelos** con barra de progreso y verificación SHA-256.
+- Los errores (sin micrófono, sin modelo, permiso denegado, disco lleno) se muestran en español con
+  una forma de reintentar o descargar.
+
+La ventana es la instancia única: escucha en el mismo socket que `eco serve` y `eco toggle-dictado`
+la abre si no hay ninguna. `eco serve` sigue disponible como alternativa headless.
 
 ## Uso (CLI)
 
@@ -107,35 +161,53 @@ cargo test -p eco-transcribe --release -- --ignored
 
 ### Dictado por atajo (IPC)
 
-`eco serve` es la instancia sin ventana: escucha en `$XDG_RUNTIME_DIR/eco.sock` (solo tu usuario,
-permisos `0600`) y maneja la sesión de dictado. `eco toggle-dictado` le manda el comando; si no hay
-instancia, la arranca desacoplada y espera hasta 5 s a que escuche. El primer *toggle* empieza a grabar,
-el segundo detiene y transcribe en segundo plano; el texto sale por la salida estándar y los cambios de
-estado van al registro `~/.local/share/eco/serve.log`.
+La ventana (`eco` / `eco ui`) y `eco serve` comparten el mismo driver de dictado y el mismo socket
+`$XDG_RUNTIME_DIR/eco.sock` (solo tu usuario, permisos `0600`). `eco toggle-dictado` manda el comando a
+la instancia en ejecución; si no hay ninguna, **abre la ventana desacoplada** y espera hasta 5 s a que
+escuche. El primer *toggle* empieza a grabar, el segundo detiene y transcribe en segundo plano.
 
 ```bash
-eco serve                        # instancia de control (normalmente la arranca el atajo)
-eco toggle-dictado              # empieza o termina un dictado
+eco                              # abre la ventana (lo normal para el atajo)
+eco serve                        # alternativa headless, sin ventana
+eco toggle-dictado              # empieza o termina un dictado en la instancia viva
 ```
 
+Con `eco serve`, el texto sale por la salida estándar (o por `~/.local/share/eco/serve.log` si lo
+arrancó el atajo) y los cambios de estado van al registro. Con la ventana, el texto aparece en
+**Ver transcripción**.
+
 Si una instancia anterior quedó colgada, el socket huérfano se reemplaza al arrancar; si hay una
-instancia viva, la segunda no se adueña del socket. Para cerrarla se envía `quit` por el socket (lo hará
-el menú de la UI en T4): la instancia responde y borra su socket.
+instancia viva, la segunda no se adueña del socket. Enviar `quit` por el socket detiene la instancia,
+guarda una grabación abierta y borra el socket; en la ventana además la cierra.
 
 Atajo personalizado en GNOME (Ajustes → Teclado → Atajos personalizados → +), con comandos de una sola
 línea para que zsh no parta el pegado:
 
+Primero mirá si ya tenés atajos personalizados, porque el primer `set` reemplaza la lista completa:
+
 ```bash
-# Comando del atajo (elige la ruta real de tu binario):
+gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+```
+
+Si devuelve `@as []`, usá la lista de abajo tal cual; si devuelve rutas (por ejemplo `custom0`),
+agregalas dentro de los corchetes junto a la de Eco para no perderlas. Pegá los comandos de a uno:
+
+```bash
+# Lista de atajos (sumá tus rutas existentes si las hay):
 gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/']"
 gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ name 'Eco: dictado'
 gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ command '/home/TU_USUARIO/.local/bin/eco toggle-dictado'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ binding '<Super>d'
+# En Ubuntu Super+D ya oculta las ventanas; Super+Shift+D suele estar libre:
+gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ binding '<Super><Shift>d'
 ```
 
+El `command` tiene que ser la ruta absoluta al binario (por ejemplo
+`/ruta/al/repo/target/release/eco toggle-dictado`).
+
 Pulsá el atajo, hablá con las pausas que quieras (la grabación nunca se corta sola) y volvé a pulsarlo:
-el texto queda en `~/.local/share/eco/serve.log` si la instancia se lanzó sola, o en la terminal donde
-corre `eco serve`. La UI de la fase 1 (T4) mostrará el estado y copiará el texto.
+el texto aparece en la ventana. Si usás `eco serve`, queda en `~/.local/share/eco/serve.log` cuando la
+instancia se lanzó sola, o en la terminal donde corre. La ventana muestra el estado y permite corregir
+y copiar el texto.
 
 ### Prueba manual de reconexión
 
@@ -146,6 +218,38 @@ corre `eco serve`. La UI de la fase 1 (T4) mostrará el estado y copiará el tex
 4. Ctrl+C y reproducí el archivo con `pw-play reconexion.wav`: está todo, incluido lo grabado antes de la
    desconexión.
 
+## Historial, ajustes y notificación
+
+- El historial vive en `~/.local/share/eco/history.sqlite3` (SQLite con tabla `schema_version`). Cada
+  dictado guarda fecha, duración, ruta del WAV y el texto; las correcciones del editor se escriben de
+  vuelta en la misma entrada (sin duplicarla). La lista muestra lo más reciente primero.
+- Los ajustes viven en `~/.config/eco/settings.json` (JSON). Si el archivo falta se usan los valores
+  predeterminados; si está corrupto, Eco avisa en la ventana y sigue con los predeterminados en vez de
+  fallar.
+- La notificación usa el demonio de notificaciones del escritorio (GNOME lo trae). Sin demonio, la
+  transcripción funciona igual y solo queda un aviso en `serve.log`.
+- El portapapeles y las notificaciones están detrás de dos traits pequeños (`platform::Clipboard` y
+  `platform::Notifier`) para que el futuro port a Windows agregue su implementación sin tocar el
+  presentador ni el driver (S17).
+
+## Checklist de aceptación (S19)
+
+Probalo a mano, en orden:
+
+1. Con la ventana abierta, pulsá tu atajo (`eco toggle-dictado`): aparece «Grabando» con cronómetro y
+   medidor.
+2. Hablá unos 2 minutos **con pausas largas**; el cronómetro sigue y la grabación nunca se detiene.
+3. Volvé a pulsar el atajo: pasa a «Transcribiendo» con porcentaje y, en segundos, a «Listo» con el
+   check y la notificación «Transcripción lista».
+4. Abrí **Ver transcripción**, corregí una palabra y pulsá **Copiar**: el botón dice «Copiado ✓» y el
+   texto corregido queda en el portapapeles.
+5. Abrí **Historial**: el dictado aparece primero, con fecha, duración y el texto corregido; **Ver** lo
+   reabre y **Copiar** lo copia.
+6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar» y repetí un dictado corto: el texto
+   queda copiado sin pulsar nada.
+7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
+   en segundo plano sin congelar la ventana.
+
 ## Datos
 
 | Qué | Dónde |
@@ -155,7 +259,23 @@ corre `eco serve`. La UI de la fase 1 (T4) mostrará el estado y copiará el tex
 | Historial | `~/.local/share/eco/history.sqlite3` |
 | Ajustes | `~/.config/eco/settings.json` |
 | Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` (permisos `0600`) |
-| Registro del servidor | `~/.local/share/eco/serve.log` |
+| Registro de la instancia lanzada por el atajo | `~/.local/share/eco/serve.log` |
+
+## Licencia
+
+## Problemas comunes
+
+- **`pkg-config` de Homebrew**: si `which pkg-config` apunta a `/home/linuxbrew/...`, las librerías de
+  apt no se ven; compilá con `export PKG_CONFIG=/usr/bin/pkg-config` (en Bash y en Fish:
+  `set -x PKG_CONFIG /usr/bin/pkg-config`).
+- **El repo no compila con otro Rust**: `rust-toolchain.toml` fija 1.100.1; si ves errores de la
+  biblioteca estándar, corré `rustup show` y dejá que rustup instale el toolchain del repo.
+- **No aparece la notificación**: revisá que el demonio de notificaciones del escritorio esté activo
+  (en GNOME, `gnome-shell` lo provee) y mirá `~/.local/share/eco/serve.log`.
+- **Copiar no funciona en Wayland**: es necesario el protocolo `wlr-data-control`, que GNOME y KDE
+  ofrecen; la feature `wayland-data-control` de `arboard` ya viene activada en el repo.
+- **No aparece la GPU en Ajustes**: compilaste sin `--features cuda` (o falta `nvidia-cuda-toolkit`);
+  el binario normal es solo CPU.
 
 ## Licencia
 

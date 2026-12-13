@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "eco_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "eco"
 path = "src/main.rs"
@@ -19,8 +23,10 @@ cuda = ["eco-transcribe/cuda"]
 [dependencies]
 eco-core.workspace = true
 eco-capture.workspace = true
+eco-history.workspace = true
 eco-transcribe.workspace = true
 eco-ipc.workspace = true
+eco-ui.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

@@ -4,15 +4,21 @@
 //! ([`session::Session`]) and the events it produces. Nothing here touches
 //! audio hardware, windows or the operating system directly.
 
+pub mod driver;
 pub mod error;
 pub mod mode;
 pub mod paths;
 pub mod session;
+pub mod settings;
 
+pub use driver::{
+    DriverCommand, DriverEvent, DriverMode, HistoryItem, MicrophoneInfo, ModelStatus, Snapshot,
+};
 pub use error::UserError;
 pub use mode::Mode;
 pub use paths::AppPaths;
 pub use session::{DictationState, Effect, Input, Notice, Session};
+pub use settings::{Acceleration, BackendChoice, BackendPlan, LoadedSettings, Settings, SettingsError, plan_backends};
 
 /// Application identifier used for data directories, the IPC socket and logs.
 pub const APP_NAME: &str = "eco";

@@ -17,6 +17,9 @@ mod recorder;
 mod source;
 
 pub use error::CaptureError;
-pub use mic::{DeviceChoice, InputDevice, MicSource, list_input_devices};
+pub use mic::{
+    DeviceCandidate, DeviceChoice, DeviceDirection, DeviceKind, InputDevice, MicSource,
+    list_input_devices, selectable_input_devices,
+};
 pub use recorder::{Recorder, RecorderEvent, RecordingSummary};
 pub use source::{AudioSource, SourceEvent, StreamFormat};
