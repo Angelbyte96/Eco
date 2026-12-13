@@ -5,6 +5,9 @@ use std::path::Path;
 use crate::TranscribeError;
 
 /// Reads a WAV (float or integer PCM) and returns 16 kHz mono `f32` samples.
+///
+/// New recordings are already mono 16 kHz 16-bit (S3), so they are returned as
+/// they are; older float files (stereo 48 kHz) are downmixed and resampled.
 pub fn load_for_whisper(path: &Path) -> Result<Vec<f32>, TranscribeError> {
     let mut reader = hound::WavReader::open(path)
         .map_err(|e| TranscribeError::Audio(format!("{}: {e}", path.display())))?;
@@ -20,6 +23,9 @@ pub fn load_for_whisper(path: &Path) -> Result<Vec<f32>, TranscribeError> {
         }
     };
     let samples = samples.map_err(|e| TranscribeError::Audio(format!("{}: {e}", path.display())))?;
+    if spec.channels == 1 && spec.sample_rate == eco_dsp::WHISPER_SAMPLE_RATE {
+        return Ok(samples);
+    }
     eco_dsp::to_whisper_input(&samples, spec.channels, spec.sample_rate)
         .map_err(|e| TranscribeError::Audio(e.to_string()))
 }
@@ -68,6 +74,32 @@ mod tests {
         let out = load_for_whisper(&path).expect("load");
         assert_eq!(out.len(), 100);
         assert!(out.iter().all(|s| (s - 0.5).abs() < 0.001));
+    }
+
+    #[test]
+    fn new_format_is_read_unchanged_without_resampling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("c.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let written = [0_i16, 8_192, -8_192, 16_384, -16_384, 32_767, -32_768, 1, -1];
+        let mut w = hound::WavWriter::create(&path, spec).expect("create");
+        for sample in written {
+            w.write_sample(sample).expect("write");
+        }
+        w.finalize().expect("finalize");
+
+        let out = load_for_whisper(&path).expect("load");
+        let decoded: Vec<f32> = written.iter().map(|s| f32::from(*s) / 32_768.0).collect();
+        assert_eq!(out, decoded, "el formato nuevo se lee tal cual, sin remuestrear");
+        // Same values the generic conversion path returns for this input, so
+        // recordings made before S3 keep loading exactly as they did.
+        let generic = eco_dsp::to_whisper_input(&decoded, 1, 16_000).expect("convert");
+        assert_eq!(out, generic, "el atajo no cambia el resultado de la conversión");
     }
 
     #[test]

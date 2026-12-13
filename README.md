@@ -19,7 +19,7 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 ```
 crates/
 ├── core      Lógica sin UI: máquina de estados del dictado, rutas, errores para el usuario
-├── capture   Trait AudioSource + micrófono (cpal) + grabador WAV sin pérdida
+├── capture   Trait AudioSource + micrófono (cpal) + grabador WAV mono 16 kHz
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
 ├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
 ├── ipc       Socket Unix (modo 0600), protocolo versionado y cliente/servidor de instancia única
@@ -32,9 +32,11 @@ Principios:
 
 - **Lo específico del SO vive en su propio crate.** La captura se hace detrás del trait `AudioSource`. Más
   adelante se suman `capture-linux` (PipeWire, audio del sistema) y `capture-windows` (WASAPI loopback).
-- **Se graba una sola vez, sin pérdida.** Cada dictado es un único WAV en `f32`, a la frecuencia y la cantidad
-  de canales nativas del micrófono. La copia a 16 kHz mono que necesita Whisper se calcula en memoria al
-  transcribir; no se guarda un segundo archivo.
+- **Se graba una sola vez, liviano.** Cada dictado se guarda como un único WAV mono, 16 kHz, 16 bits (PCM),
+  que es exactamente lo que consume el transcriptor. El micrófono sigue capturando con su propia frecuencia y
+  canales; el grabador mezcla a mono y remuestrea a 16 kHz en vivo mientras escribe. Un minuto ocupa ~1,9 MB
+  (unos 115 MB por hora) en lugar de los ~23 MB por minuto (1,4 GB por hora) del formato anterior en estéreo
+  48 kHz `f32`. Los audios viejos en otros formatos se siguen transcribiendo igual.
 - **La grabación nunca se corta sola.** Empieza y termina solo cuando vos lo indicás. El silencio no la detiene.
 - **Si se pierde el micrófono, se recupera solo.** Cuando el micrófono se desconecta o cambia el dispositivo
   por defecto, Eco reintenta cada 500 ms y sigue escribiendo en el *mismo* archivo. Si el dispositivo vuelve con
