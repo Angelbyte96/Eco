@@ -183,13 +183,26 @@ guarda una grabación abierta y borra el socket; en la ventana además la cierra
 Atajo personalizado en GNOME (Ajustes → Teclado → Atajos personalizados → +), con comandos de una sola
 línea para que zsh no parta el pegado:
 
+Primero mirá si ya tenés atajos personalizados, porque el primer `set` reemplaza la lista completa:
+
 ```bash
-# Comando del atajo (elige la ruta real de tu binario):
+gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+```
+
+Si devuelve `@as []`, usá la lista de abajo tal cual; si devuelve rutas (por ejemplo `custom0`),
+agregalas dentro de los corchetes junto a la de Eco para no perderlas. Pegá los comandos de a uno:
+
+```bash
+# Lista de atajos (sumá tus rutas existentes si las hay):
 gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/']"
 gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ name 'Eco: dictado'
 gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ command '/home/TU_USUARIO/.local/bin/eco toggle-dictado'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ binding '<Super>d'
+# En Ubuntu Super+D ya oculta las ventanas; Super+Shift+D suele estar libre:
+gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/eco/ binding '<Super><Shift>d'
 ```
+
+El `command` tiene que ser la ruta absoluta al binario (por ejemplo
+`/ruta/al/repo/target/release/eco toggle-dictado`).
 
 Pulsá el atajo, hablá con las pausas que quieras (la grabación nunca se corta sola) y volvé a pulsarlo:
 el texto aparece en la ventana. Si usás `eco serve`, queda en `~/.local/share/eco/serve.log` cuando la
