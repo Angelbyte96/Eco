@@ -28,8 +28,8 @@ Project/binary name: `eco` (data in `~/.local/share/eco/`). License: MIT OR Apac
 
 ## Tasks
 
-- [x] T1 S1 S2 S3 S5(paths) S15 S16(state machine) S18 — Workspace + mic capture to WAV from CLI (`eco record`) — inline — commit: (this commit)
-- [ ] T2 S4 S5 S16(resample, VAD, integration) — Transcribe WAV with whisper-rs + VAD from CLI; model download with checksum — inline — commit: pending
+- [x] T1 S1 S2 S3 S5(paths) S15 S16(state machine) S18 — Workspace + mic capture to WAV from CLI (`eco record`) — inline — commit: e54b0cf
+- [x] T2 S4 S5 S16(resample, VAD, integration) — Transcribe WAV with whisper-rs + VAD from CLI; model download with checksum — inline — commit: (this commit)
 - [ ] T3 S6 — IPC Unix socket + `eco toggle-dictado` — inline — commit: pending
 - [ ] T4 S7 S8 S14 S15 — GPUI UI with the three states — inline — commit: pending
 - [ ] T5 S9-S13 S16(history) S18 S19 — Clipboard, notification, history, settings, README final — inline — commit: pending
@@ -43,3 +43,4 @@ Project/binary name: `eco` (data in `~/.local/share/eco/`). License: MIT OR Apac
 - L5 Environment blocker: no passwordless sudo; missing libasound2-dev, cmake, libclang-dev, wayland/vulkan dev libs. User asked to run apt install. pkg-config on PATH is Homebrew's (may not see /usr/lib/x86_64-linux-gnu/pkgconfig).
 - L6 Progress T1: repo created (public, main pushed with licenses), branch feat/dictado-fase1. eco-dsp (9 tests) and eco-core (19 tests incl. state machine) green + clippy clean. eco-capture (MicSource with PipeWire host + reconnection supervisor, Recorder lossless f32 WAV, 5 tests) and app `eco record`/`eco devices` written but NOT compiled: blocked on apt deps (libasound2-dev, libpipewire-0.3-dev, clang/libclang-dev, cmake). cpal 0.18 `pipewire` feature makes default_host prefer PipeWire.
 - L7 T1 verified: apt deps installed by user; cargo build, clippy --all-targets -D warnings, test (dsp 9, core 19, capture 5) green. `eco devices` lists PipeWire nodes; `eco record` wrote a valid 48 kHz stereo f32 WAV (142336 frames ≈ 3 s). Peak 0.0, but pw-record also reads 0.0 → mic muted at source, not an Eco defect. Follow-up for T5 selector: PipeWire lists sinks (default_sink, outputs) among input devices; filter them.
+- L8 T2 verified 2026-12-13: new crate eco-transcribe (models: .part download + size + SHA-256 then rename; vad: Silero via whisper.cpp + pure span merge/extract; transcriber: large-v3-turbo, language es, beam 5, progress + cancel; audio: WAV → 16 kHz mono). CLI `eco models download|status`, `eco transcribe <wav>`; feature `cuda`. Build, clippy -D warnings, tests (dsp 9, core 19, capture 5, transcribe 18) green; ignored integration test passes on LibriVox PD fixture (Quevedo, 17.5 s + injected 8 s pause). Full 86 s poem: CPU 45 s, CUDA 2.8 s. Build needs `PKG_CONFIG=/usr/bin/pkg-config` (Homebrew pkg-config on PATH).

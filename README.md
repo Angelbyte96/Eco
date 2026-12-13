@@ -9,7 +9,7 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 | Paso | Contenido | Estado |
 |---|---|---|
 | a | Workspace + captura de micrófono a WAV (`eco record`) | ✅ |
-| b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ⏳ |
+| b | Transcripción con whisper-rs + VAD (`eco transcribe`) | ✅ |
 | c | IPC y `eco toggle-dictado` | ⏳ |
 | d | UI en GPUI (Grabando / Transcribiendo / Listo) | ⏳ |
 | e | Portapapeles, notificación, historial y ajustes | ⏳ |
@@ -21,6 +21,7 @@ crates/
 ├── core      Lógica sin UI: máquina de estados del dictado, rutas, errores para el usuario
 ├── capture   Trait AudioSource + micrófono (cpal) + grabador WAV sin pérdida
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
+├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
 └── app       Binario `eco` (CLI; más adelante también la UI)
 ```
 
@@ -51,8 +52,7 @@ sudo apt install -y nvidia-cuda-toolkit
 Rust estable reciente (probado con 1.99): <https://rustup.rs>.
 
 > **Homebrew en Linux:** si `which pkg-config` apunta a `/home/linuxbrew/...`, ese `pkg-config` no ve las
-> librerías de apt. Compilá con
-> `export PKG_CONFIG_PATH=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig`.
+> librerías de apt. Compilá con `export PKG_CONFIG=/usr/bin/pkg-config`.
 
 ## Compilar y probar
 
@@ -60,6 +60,12 @@ Rust estable reciente (probado con 1.99): <https://rustup.rs>.
 cargo build
 cargo clippy --all-targets -- -D warnings
 cargo test
+```
+
+Con GPU NVIDIA (necesita `nvcc`; el VAD sigue en CPU):
+
+```bash
+cargo build --release -p eco --features cuda
 ```
 
 Sin PipeWire se puede compilar con ALSA, que igual llega a PipeWire a través de `pipewire-alsa`:
@@ -79,6 +85,24 @@ RUST_LOG=eco=debug,eco_capture=debug eco record   # con logs detallados
 ```
 
 Mientras graba, muestra el cronómetro, un medidor de nivel y el estado del micrófono.
+
+### Modelos y transcripción
+
+```bash
+eco models download              # Whisper large-v3-turbo (~1,6 GB) + Silero VAD, con checksum SHA-256
+eco models status                # qué modelos están instalados
+eco transcribe dictado.wav       # imprime el texto en español por stdout
+```
+
+La descarga se escribe primero en un archivo `.part` y solo se renombra si el tamaño y el SHA-256
+coinciden, así que una descarga cortada o corrupta nunca se usa. Antes de transcribir, el VAD (Silero)
+descarta los silencios: las pausas largas no generan texto inventado. El idioma está fijo en español.
+
+Test de integración (usa los modelos reales y un fragmento de dominio público de LibriVox):
+
+```bash
+cargo test -p eco-transcribe --release -- --ignored
+```
 
 ### Prueba manual de reconexión
 

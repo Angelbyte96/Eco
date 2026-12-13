@@ -11,9 +11,15 @@ rust-version.workspace = true
 name = "eco"
 path = "src/main.rs"
 
+[features]
+default = []
+# Run Whisper on an NVIDIA GPU (needs the CUDA toolkit to build).
+cuda = ["eco-transcribe/cuda"]
+
 [dependencies]
 eco-core.workspace = true
 eco-capture.workspace = true
+eco-transcribe.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

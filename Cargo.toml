@@ -13,6 +13,7 @@ rust-version = "1.88"
 eco-core = { path = "crates/core" }
 eco-capture = { path = "crates/capture" }
 eco-dsp = { path = "crates/dsp" }
+eco-transcribe = { path = "crates/transcribe" }
 
 anyhow = "1.0"
 thiserror = "2.0.21"

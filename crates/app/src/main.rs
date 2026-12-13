@@ -1,13 +1,15 @@
 //! `eco`: local Spanish dictation.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use eco_capture::{DeviceChoice, MicSource, Recorder, RecorderEvent};
 use eco_core::AppPaths;
+use eco_transcribe::models::{self, DownloadProgress, REQUIRED_MODELS, SILERO_VAD, WHISPER_LARGE_V3_TURBO};
+use eco_transcribe::{Backend, CancelToken, Progress, Transcriber, audio};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -30,6 +32,24 @@ enum Command {
     },
     /// Lista los micrófonos disponibles.
     Devices,
+    /// Transcribe un WAV al español (Whisper + detección de voz).
+    Transcribe {
+        /// Archivo WAV a transcribir.
+        wav: PathBuf,
+    },
+    /// Administra los modelos de transcripción.
+    Models {
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelsAction {
+    /// Descarga los modelos que falten y verifica su checksum.
+    Download,
+    /// Muestra qué modelos están instalados.
+    Status,
 }
 
 fn main() -> Result<()> {
@@ -41,7 +61,91 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Record { out, device } => record(out, device),
         Command::Devices => devices(),
+        Command::Transcribe { wav } => transcribe(&wav),
+        Command::Models { action } => match action {
+            ModelsAction::Download => models_download(),
+            ModelsAction::Status => models_status(),
+        },
     }
+}
+
+fn models_dir() -> Result<PathBuf> {
+    let paths = AppPaths::discover()?;
+    paths.ensure_dirs()?;
+    Ok(paths.models_dir)
+}
+
+fn models_status() -> Result<()> {
+    let dir = models_dir()?;
+    println!("Modelos en {}", dir.display());
+    for spec in REQUIRED_MODELS {
+        let mark = if models::is_installed(&dir, &spec) { "✓" } else { "✗ falta" };
+        println!("  {mark} {} ({})", spec.label, spec.file_name);
+    }
+    Ok(())
+}
+
+fn models_download() -> Result<()> {
+    let dir = models_dir()?;
+    for spec in REQUIRED_MODELS {
+        if models::is_installed(&dir, &spec) {
+            eprintln!("✓ {} ya está instalado", spec.label);
+            continue;
+        }
+        eprintln!("↓ Descargando {} ({:.0} MB)…", spec.label, spec.size as f64 / 1e6);
+        let mut on_progress = |p: DownloadProgress| {
+            let filled = (p.fraction() * 30.0).round() as usize;
+            eprint!(
+                "\r  |{:<30}| {:5.1}%  {:.0}/{:.0} MB",
+                "█".repeat(filled),
+                p.fraction() * 100.0,
+                p.downloaded as f64 / 1e6,
+                p.total as f64 / 1e6
+            );
+            let _ = std::io::stderr().flush();
+        };
+        let result = models::ensure_model(&dir, &spec, &mut on_progress);
+        eprintln!();
+        let path = result.with_context(|| format!("no se pudo instalar {}", spec.label))?;
+        eprintln!("✓ {} verificado en {}", spec.label, path.display());
+    }
+    Ok(())
+}
+
+fn transcribe(wav: &Path) -> Result<()> {
+    let dir = models_dir()?;
+    let whisper = models::model_path(&dir, &WHISPER_LARGE_V3_TURBO);
+    let vad = models::model_path(&dir, &SILERO_VAD);
+    let backend = Backend::preferred();
+
+    eprintln!("Cargando modelo ({backend:?})…");
+    let mut transcriber = Transcriber::load(&whisper, &vad, backend)?;
+    let samples = audio::load_for_whisper(wav)?;
+
+    let cancel = CancelToken::default();
+    let cancel_on_ctrlc = cancel.clone();
+    ctrlc::set_handler(move || cancel_on_ctrlc.cancel()).context("no se pudo instalar el manejador de Ctrl+C")?;
+
+    let transcript = transcriber.transcribe(&samples, &cancel, |p| {
+        match p {
+            Progress::DetectingSpeech => eprint!("\r  Detectando voz…"),
+            Progress::Transcribing(pct) => eprint!("\r  Transcribiendo… {pct:3}%   "),
+        }
+        let _ = std::io::stderr().flush();
+    })?;
+    eprintln!();
+    eprintln!(
+        "✓ {:.1} s de audio, {:.1} s con voz, transcrito en {:.1} s",
+        transcript.audio.as_secs_f64(),
+        transcript.speech.as_secs_f64(),
+        transcript.elapsed.as_secs_f64()
+    );
+    if transcript.text.is_empty() {
+        eprintln!("(no se detectó voz)");
+    } else {
+        println!("{}", transcript.text);
+    }
+    Ok(())
 }
 
 fn devices() -> Result<()> {
