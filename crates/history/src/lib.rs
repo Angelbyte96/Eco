@@ -48,6 +48,10 @@ pub enum HistoryError {
     },
     #[error("no se pudo usar el historial: {0}")]
     Sql(#[from] rusqlite::Error),
+    #[error(
+        "el historial fue creado por una versión más nueva de Eco (esquema {found}, esta versión admite hasta {supported}); actualizá Eco para usarlo"
+    )]
+    NewerSchema { found: u32, supported: u32 },
 }
 
 /// SQLite-backed history.
@@ -85,6 +89,13 @@ impl History {
             [],
             |row| row.get(0),
         )?;
+        // Never write into a schema we do not understand (e.g. after a downgrade).
+        if current > SCHEMA_VERSION {
+            return Err(HistoryError::NewerSchema {
+                found: current,
+                supported: SCHEMA_VERSION,
+            });
+        }
         for (index, sql) in MIGRATIONS.iter().enumerate() {
             let version = index as u32 + 1;
             if version <= current {
@@ -205,6 +216,33 @@ mod tests {
         drop(history);
         let reopened = History::open(&path).expect("reabrir historial");
         assert_eq!(reopened.schema_version().expect("version"), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_newer_schema_version_is_refused_instead_of_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.sqlite3");
+        drop(History::open(&path).expect("abrir"));
+        {
+            let conn = Connection::open(&path).expect("conexión");
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                params![SCHEMA_VERSION + 1],
+            )
+            .expect("versión futura");
+        }
+        match History::open(&path) {
+            Err(HistoryError::NewerSchema { found, supported }) => {
+                assert_eq!((found, supported), (SCHEMA_VERSION + 1, SCHEMA_VERSION));
+            }
+            Err(other) => panic!("se esperaba NewerSchema, se obtuvo: {other}"),
+            Ok(_) => panic!("un esquema más nuevo no debe abrirse para escribir"),
+        }
+        let conn = Connection::open(&path).expect("conexión");
+        let rows: u32 = conn
+            .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
+            .expect("contar");
+        assert_eq!(rows, 2, "las filas de versión quedan intactas");
     }
 
     #[test]
