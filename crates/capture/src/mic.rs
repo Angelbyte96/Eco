@@ -17,6 +17,11 @@ const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 /// Opening a device is bounded by the backend; this only prevents a deadlock.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Generation value that matches no stream: used to silence every stream
+/// for the instant of a live switch. Real generations start at 0 and only
+/// grow by one, so they never reach it.
+const NO_ACTIVE_STREAM: u64 = u64::MAX;
+
 /// Which input device to use.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DeviceChoice {
@@ -372,33 +377,34 @@ fn supervise(
                         let candidate = generation + 1;
                         match open_device(&device, events, &err_tx, candidate, &active) {
                             Ok((new_stream, new_format)) => {
-                                // From here the old stream must not send audio any
-                                // more, so no sample arrives after the new format
-                                // is announced (and none is lost: the new device is
-                                // already open, the gap is only `play`).
-                                active.store(candidate, Ordering::Relaxed);
-                                stream = None;
-                                generation = candidate;
-                                if new_format != session_format {
-                                    let _ = events.send(SourceEvent::FormatChanged(new_format));
-                                }
+                                // Start the new stream while the old one keeps
+                                // recording: its samples are dropped by the
+                                // generation guard until the swap, so a failed
+                                // `play` leaves the old stream untouched.
                                 match new_stream.play() {
                                     Ok(()) => {
+                                        // Silence both streams for the swap so no
+                                        // old-format sample follows the announcement
+                                        // and no new-format sample precedes it.
+                                        active.store(NO_ACTIVE_STREAM, Ordering::SeqCst);
+                                        if new_format != session_format {
+                                            let _ = events.send(SourceEvent::FormatChanged(new_format));
+                                        }
+                                        active.store(candidate, Ordering::SeqCst);
+                                        generation = candidate;
+                                        stream = Some(new_stream);
                                         info!(device = %new_name, "micrófono cambiado sin cortar la grabación");
                                         session_format = new_format;
                                         current_id = id;
                                         choice = request.choice.clone();
                                         set_name(current_name, &new_name);
                                         let _ = request.reply.send(Ok(new_name));
-                                        stream = Some(new_stream);
                                     }
                                     Err(err) => {
-                                        // Undo the announcement: the reconnect
-                                        // loop retries the previous device.
-                                        if new_format != session_format {
-                                            let _ = events.send(SourceEvent::FormatChanged(session_format));
-                                        }
-                                        warn!(error = %err, "el micrófono elegido no arrancó");
+                                        // Drop the new stream; the old one never
+                                        // stopped recording.
+                                        drop(new_stream);
+                                        warn!(error = %err, "el micrófono elegido no arrancó; sigo con el anterior");
                                         let _ = request.reply.send(Err(CaptureError::from_cpal(&err)));
                                     }
                                 }
