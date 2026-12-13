@@ -116,6 +116,8 @@ La ventana muestra:
   botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
 - **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
   ventana está tapada o en otra pantalla del escritorio.
+- **Ajustes** e **Historial** funcionan como pestañas: abrir una cierra la otra, y volver a tocar la
+  que está abierta la cierra.
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
   corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada. Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.

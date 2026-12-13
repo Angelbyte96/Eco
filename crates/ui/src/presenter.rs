@@ -103,6 +103,26 @@ impl Default for UiState {
     }
 }
 
+/// A section shown below the actions; only one is open at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Settings,
+    History,
+}
+
+impl UiState {
+    /// Opens `panel` and closes the other one, or closes `panel` if it is
+    /// already open, so the sections behave as tabs.
+    pub fn toggle_panel(&mut self, panel: Panel) {
+        let open = match panel {
+            Panel::Settings => !self.settings_open,
+            Panel::History => !self.history_open,
+        };
+        self.settings_open = open && panel == Panel::Settings;
+        self.history_open = open && panel == Panel::History;
+    }
+}
+
 /// Formats a duration as `mm:ss` (minutes are not capped).
 pub fn format_mmss(elapsed: Duration) -> String {
     let total = elapsed.as_secs();
@@ -819,6 +839,24 @@ mod tests {
             vec!["Automática", "CPU", "GPU"]
         );
         assert!(acceleration.choices[0].selected);
+    }
+
+    #[test]
+    fn panels_behave_as_tabs() {
+        let mut state = UiState::default();
+        state.toggle_panel(Panel::Settings);
+        assert!(state.settings_open && !state.history_open);
+        // S1: opening another tab closes the previous one.
+        state.toggle_panel(Panel::History);
+        assert!(!state.settings_open && state.history_open);
+        state.toggle_panel(Panel::Settings);
+        assert!(state.settings_open && !state.history_open);
+        // S2: clicking the open tab closes it.
+        state.toggle_panel(Panel::Settings);
+        assert!(!state.settings_open && !state.history_open);
+        state.toggle_panel(Panel::History);
+        state.toggle_panel(Panel::History);
+        assert!(!state.settings_open && !state.history_open);
     }
 
     #[test]

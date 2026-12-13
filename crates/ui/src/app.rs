@@ -23,7 +23,7 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, Presentation, SettingsValue, Tone, UiState, history_view, present, settings_view,
+    Action, Panel, Presentation, SettingsValue, Tone, UiState, history_view, present, settings_view,
 };
 
 /// How long the button shows "Copiado ✓" (S9).
@@ -234,7 +234,7 @@ impl DictationView {
     }
 
     fn toggle_settings(&mut self) {
-        self.state.settings_open = !self.state.settings_open;
+        self.state.toggle_panel(Panel::Settings);
         if self.state.settings_open {
             let _ = self.commands.send(DriverCommand::LoadDevices);
             let _ = self.commands.send(DriverCommand::LoadAudioUsage);
@@ -243,7 +243,7 @@ impl DictationView {
     }
 
     fn toggle_history(&mut self) {
-        self.state.history_open = !self.state.history_open;
+        self.state.toggle_panel(Panel::History);
         if self.state.history_open {
             let _ = self.commands.send(DriverCommand::LoadHistory);
         }
