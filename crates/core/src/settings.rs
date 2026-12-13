@@ -1,0 +1,304 @@
+//! User settings, persisted as JSON at [`AppPaths::settings_file`].
+//!
+//! A missing or corrupt file never stops Eco: the defaults are used instead and
+//! the caller gets a Spanish notice to show in the window (S11/S13/S20/S14).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Where Whisper runs (S20). Only meaningful in builds with the `cuda` feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Acceleration {
+    /// GPU when available, CPU otherwise.
+    #[default]
+    Automatic,
+    /// Always CPU.
+    Cpu,
+    /// GPU only; a build without CUDA reports the problem instead of running on CPU.
+    Gpu,
+}
+
+impl Acceleration {
+    /// Every choice, in the order the settings panel shows them.
+    pub const ALL: [Self; 3] = [Self::Automatic, Self::Cpu, Self::Gpu];
+
+    /// Spanish label for the settings panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automática",
+            Self::Cpu => "CPU",
+            Self::Gpu => "GPU",
+        }
+    }
+}
+
+/// Which backend to try, and what to tell the user if the GPU is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendPlan {
+    /// Backends in the order they should be tried.
+    pub order: Vec<BackendChoice>,
+    /// Notice to show when a later backend had to replace the first one.
+    pub fallback_notice: Option<String>,
+}
+
+impl BackendPlan {
+    /// Whether trying the first backend may fall back to a later one.
+    pub fn has_fallback(&self) -> bool {
+        self.order.len() > 1 && self.fallback_notice.is_some()
+    }
+}
+
+/// A hardware backend the driver can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendChoice {
+    Cpu,
+    Gpu,
+}
+
+/// Decides the backend order for a setting. `cuda_built` is a parameter so the
+/// decision can be tested without changing `cfg!` flags (S20).
+pub fn plan_backends(acceleration: Acceleration, cuda_built: bool) -> BackendPlan {
+    if !cuda_built {
+        return match acceleration {
+            Acceleration::Gpu => BackendPlan {
+                order: vec![BackendChoice::Cpu],
+                fallback_notice: Some(
+                    "Esta compilación no incluye CUDA; se usa la CPU. Compilá con «--features cuda» para usar la GPU."
+                        .into(),
+                ),
+            },
+            Acceleration::Automatic | Acceleration::Cpu => BackendPlan {
+                order: vec![BackendChoice::Cpu],
+                fallback_notice: None,
+            },
+        };
+    }
+    match acceleration {
+        Acceleration::Automatic => BackendPlan {
+            order: vec![BackendChoice::Gpu, BackendChoice::Cpu],
+            fallback_notice: Some("No se pudo iniciar la GPU; se usa la CPU.".into()),
+        },
+        Acceleration::Cpu => BackendPlan {
+            order: vec![BackendChoice::Cpu],
+            fallback_notice: None,
+        },
+        Acceleration::Gpu => BackendPlan {
+            order: vec![BackendChoice::Gpu],
+            fallback_notice: None,
+        },
+    }
+}
+
+/// Persisted settings. Every field has a default so old files keep working.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// S11: copy the transcript as soon as it is ready. Off by default.
+    pub auto_copy: bool,
+    /// S13: microphone id, or `None` for the system default input.
+    pub microphone: Option<String>,
+    /// S20: Whisper backend.
+    pub acceleration: Acceleration,
+}
+
+/// Result of reading the settings file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSettings {
+    pub settings: Settings,
+    /// Set when the file existed but could not be read or parsed.
+    pub notice: Option<String>,
+}
+
+impl Settings {
+    /// Reads the settings, falling back to the defaults when the file is
+    /// missing or corrupt (S14). Never fails.
+    pub fn load(path: &Path) -> LoadedSettings {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Self>(&text) {
+                Ok(settings) => LoadedSettings {
+                    settings,
+                    notice: None,
+                },
+                Err(err) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "ajustes ilegibles; se usan los predeterminados"
+                    );
+                    LoadedSettings {
+                        settings: Self::default(),
+                        notice: Some(format!(
+                            "No se pudo leer {}; se usan los ajustes predeterminados.",
+                            path.display()
+                        )),
+                    }
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => LoadedSettings {
+                settings: Self::default(),
+                notice: None,
+            },
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "no se pudieron leer los ajustes; se usan los predeterminados"
+                );
+                LoadedSettings {
+                    settings: Self::default(),
+                    notice: Some(format!(
+                        "No se pudieron leer los ajustes de {}; se usan los predeterminados.",
+                        path.display()
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Writes the settings as pretty JSON, replacing the file atomically.
+    pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|source| SettingsError::Write {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|source| SettingsError::Serialize(source.to_string()))?;
+        let temp = path.with_extension("json.tmp");
+        std::fs::write(&temp, json).map_err(|source| SettingsError::Write {
+            path: temp.clone(),
+            source,
+        })?;
+        std::fs::rename(&temp, path).map_err(|source| SettingsError::Write {
+            path: PathBuf::from(path),
+            source,
+        })
+    }
+}
+
+/// Failures while writing the settings file.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("no se pudieron escribir los ajustes en {path}: {source}")]
+    Write {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("no se pudieron serializar los ajustes: {0}")]
+    Serialize(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(dir: &Path) -> PathBuf {
+        dir.join("eco/settings.json")
+    }
+
+    #[test]
+    fn defaults_are_off_system_and_automatic() {
+        let settings = Settings::default();
+        assert!(!settings.auto_copy);
+        assert_eq!(settings.microphone, None);
+        assert_eq!(settings.acceleration, Acceleration::Automatic);
+    }
+
+    #[test]
+    fn missing_file_yields_defaults_without_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let loaded = Settings::load(&temp_file(dir.path()));
+        assert_eq!(loaded.settings, Settings::default());
+        assert!(loaded.notice.is_none());
+    }
+
+    #[test]
+    fn settings_round_trip_through_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        let settings = Settings {
+            auto_copy: true,
+            microphone: Some("pipewire:mic-usb".into()),
+            acceleration: Acceleration::Gpu,
+        };
+        settings.save(&path).expect("guardar ajustes");
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.settings, settings);
+        assert!(loaded.notice.is_none());
+        let json = std::fs::read_to_string(&path).expect("leer json");
+        assert!(json.contains("\"auto_copy\": true"));
+    }
+
+    #[test]
+    fn corrupt_file_returns_defaults_and_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        std::fs::create_dir_all(path.parent().expect("padre")).expect("crear dir");
+        std::fs::write(&path, "{ not json").expect("escribir basura");
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.settings, Settings::default());
+        assert!(
+            loaded
+                .notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ajustes predeterminados")
+        );
+    }
+
+    #[test]
+    fn missing_fields_keep_their_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        std::fs::create_dir_all(path.parent().expect("padre")).expect("crear dir");
+        std::fs::write(&path, "{\"auto_copy\": true}").expect("escribir ajustes parciales");
+        let loaded = Settings::load(&path);
+        assert!(loaded.settings.auto_copy);
+        assert_eq!(loaded.settings.microphone, None);
+        assert_eq!(loaded.settings.acceleration, Acceleration::Automatic);
+        assert!(loaded.notice.is_none());
+    }
+
+    #[test]
+    fn automatic_acceleration_tries_gpu_then_cpu() {
+        let plan = plan_backends(Acceleration::Automatic, true);
+        assert_eq!(plan.order, vec![BackendChoice::Gpu, BackendChoice::Cpu]);
+        assert!(plan.has_fallback());
+        assert!(
+            plan.fallback_notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("CPU")
+        );
+    }
+
+    #[test]
+    fn explicit_choices_do_not_fall_back() {
+        assert_eq!(
+            plan_backends(Acceleration::Cpu, true).order,
+            vec![BackendChoice::Cpu]
+        );
+        let gpu = plan_backends(Acceleration::Gpu, true);
+        assert_eq!(gpu.order, vec![BackendChoice::Gpu]);
+        assert!(!gpu.has_fallback());
+    }
+
+    #[test]
+    fn gpu_without_cuda_build_is_explained_and_uses_cpu() {
+        let plan = plan_backends(Acceleration::Gpu, false);
+        assert_eq!(plan.order, vec![BackendChoice::Cpu]);
+        assert!(
+            plan.fallback_notice
+                .as_deref()
+                .unwrap_or_default()
+                .contains("CUDA")
+        );
+        assert_eq!(
+            plan_backends(Acceleration::Automatic, false).order,
+            vec![BackendChoice::Cpu]
+        );
+    }
+}

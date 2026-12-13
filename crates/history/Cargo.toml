@@ -1,0 +1,20 @@
+[package]
+name = "eco-history"
+description = "Historial de dictados en SQLite: fecha, duración, audio y texto (S12)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eco-core.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

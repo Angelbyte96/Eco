@@ -30,7 +30,76 @@ pub struct InputDevice {
     pub is_default: bool,
 }
 
-/// Lists the available input devices.
+/// What kind of device the OS reports, reduced to what the selector needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Microphone,
+    Headset,
+    Speaker,
+    Headphones,
+    Earpiece,
+    Other,
+}
+
+/// Stream directions a device reports, independent of the capture backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceDirection {
+    Input,
+    Output,
+    Duplex,
+}
+
+/// What the backend knows about one enumerated device before filtering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCandidate {
+    pub id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub direction: DeviceDirection,
+    pub is_default: bool,
+}
+
+/// Filters the devices offered by the microphone selector (S13).
+///
+/// PipeWire lists sinks (system outputs) and their monitor sources among the
+/// input devices, so they must be dropped: choosing one records the sound the
+/// computer plays instead of the microphone. The system default goes first.
+pub fn selectable_input_devices(candidates: Vec<DeviceCandidate>) -> Vec<InputDevice> {
+    let mut devices: Vec<InputDevice> = candidates
+        .into_iter()
+        .filter(is_selectable)
+        .map(|candidate| InputDevice {
+            id: candidate.id,
+            name: candidate.name,
+            is_default: candidate.is_default,
+        })
+        .collect();
+    // Stable sort: the default first, everything else keeps the backend order.
+    devices.sort_by_key(|device| !device.is_default);
+    devices
+}
+
+fn is_selectable(candidate: &DeviceCandidate) -> bool {
+    if candidate.direction == DeviceDirection::Output {
+        return false;
+    }
+    if matches!(
+        candidate.kind,
+        DeviceKind::Speaker | DeviceKind::Headphones | DeviceKind::Earpiece
+    ) {
+        return false;
+    }
+    // PipeWire node names are reliable even when the description lacks a type:
+    // `sink_default`, `alsa_output.*`, monitor sources.
+    const SINKS: [&str; 4] = ["sink", "monitor", "output", "altavoz"];
+    let id = candidate.id.to_lowercase();
+    let name = candidate.name.to_lowercase();
+    !SINKS
+        .iter()
+        .any(|marker| id.contains(marker) || name.contains(marker))
+}
+
+/// Lists the available input devices, without sinks or monitors.
 pub fn list_input_devices() -> Result<Vec<InputDevice>, CaptureError> {
     let host = cpal::default_host();
     let default_id = host
@@ -38,14 +107,48 @@ pub fn list_input_devices() -> Result<Vec<InputDevice>, CaptureError> {
         .and_then(|d| d.id().ok())
         .map(|id| id.to_string());
     let devices = host.input_devices().map_err(|e| CaptureError::from_cpal(&e))?;
-    Ok(devices
+    let candidates = devices
         .filter_map(|device| {
             let id = device.id().ok()?.to_string();
             let name = device_name(&device);
+            let description = device.description().ok();
+            let kind = description
+                .as_ref()
+                .map_or(DeviceKind::Other, |d| device_kind(d.device_type()));
+            let direction = description
+                .as_ref()
+                .map_or(DeviceDirection::Input, |d| device_direction(d.direction()));
             let is_default = default_id.as_deref() == Some(id.as_str());
-            Some(InputDevice { id, name, is_default })
+            Some(DeviceCandidate {
+                id,
+                name,
+                kind,
+                direction,
+                is_default,
+            })
         })
-        .collect())
+        .collect();
+    Ok(selectable_input_devices(candidates))
+}
+
+fn device_kind(kind: cpal::DeviceType) -> DeviceKind {
+    match kind {
+        cpal::DeviceType::Microphone => DeviceKind::Microphone,
+        cpal::DeviceType::Headset | cpal::DeviceType::Handset => DeviceKind::Headset,
+        cpal::DeviceType::Speaker => DeviceKind::Speaker,
+        cpal::DeviceType::Headphones => DeviceKind::Headphones,
+        cpal::DeviceType::Earpiece => DeviceKind::Earpiece,
+        _ => DeviceKind::Other,
+    }
+}
+
+fn device_direction(direction: cpal::DeviceDirection) -> DeviceDirection {
+    match direction {
+        cpal::DeviceDirection::Input => DeviceDirection::Input,
+        cpal::DeviceDirection::Output => DeviceDirection::Output,
+        cpal::DeviceDirection::Duplex => DeviceDirection::Duplex,
+        _ => DeviceDirection::Input,
+    }
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -228,13 +331,22 @@ fn is_transient(err: &cpal::Error) -> bool {
 
 fn find_device(host: &cpal::Host, choice: &DeviceChoice) -> Result<cpal::Device, CaptureError> {
     if let DeviceChoice::Id(id) = choice {
-        let found = id
-            .parse::<cpal::DeviceId>()
-            .ok()
-            .and_then(|parsed| host.device_by_id(&parsed));
+        // Compare the persisted id with the enumerated ids: `DeviceId` parsing
+        // round-trips through the host name, which is fragile across cpal hosts.
+        let found = host.devices().ok().and_then(|devices| {
+            devices.into_iter().find(|device| {
+                device
+                    .id()
+                    .is_ok_and(|device_id| device_id.to_string() == *id)
+            })
+        });
         match found {
             Some(device) => return Ok(device),
-            None => warn!(%id, "micrófono elegido no disponible; uso el predeterminado"),
+            None => warn!(
+                %id,
+                host = ?host.id(),
+                "micrófono elegido no disponible; uso el predeterminado"
+            ),
         }
     }
     host.default_input_device().ok_or(CaptureError::NoDevice)
@@ -297,4 +409,152 @@ where
         },
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(id: &str, name: &str, kind: DeviceKind, direction: DeviceDirection) -> DeviceCandidate {
+        DeviceCandidate {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            direction,
+            is_default: false,
+        }
+    }
+
+    fn ids(devices: &[InputDevice]) -> Vec<&str> {
+        devices.iter().map(|device| device.id.as_str()).collect()
+    }
+
+    #[test]
+    fn sinks_and_monitors_are_not_offered_as_microphones() {
+        let candidates = vec![
+            candidate(
+                "pipewire:sink_default",
+                "default_sink",
+                DeviceKind::Other,
+                DeviceDirection::Duplex,
+            ),
+            candidate(
+                "pipewire:alsa_output.usb-audio.analog-stereo",
+                "Estéreo analógico",
+                DeviceKind::Speaker,
+                DeviceDirection::Duplex,
+            ),
+            candidate(
+                "pipewire:alsa_output.hdmi-stereo",
+                "HDMI 2",
+                DeviceKind::Speaker,
+                DeviceDirection::Output,
+            ),
+            candidate(
+                "pipewire:alsa_input.monitor",
+                "Monitor de la salida",
+                DeviceKind::Other,
+                DeviceDirection::Input,
+            ),
+            candidate(
+                "pipewire:alsa_input.usb-mic",
+                "HyperX QuadCast S",
+                DeviceKind::Microphone,
+                DeviceDirection::Input,
+            ),
+        ];
+        let devices = selectable_input_devices(candidates);
+        assert_eq!(ids(&devices), vec!["pipewire:alsa_input.usb-mic"]);
+    }
+
+    #[test]
+    fn input_devices_are_kept_including_duplex_headsets() {
+        let candidates = vec![
+            candidate(
+                "pipewire:alsa_input.usb-mic",
+                "Micrófono USB",
+                DeviceKind::Microphone,
+                DeviceDirection::Input,
+            ),
+            candidate(
+                "pipewire:bluez-headset",
+                "Auriculares con micrófono",
+                DeviceKind::Headset,
+                DeviceDirection::Duplex,
+            ),
+            candidate(
+                "pipewire:unknown-input",
+                "Micrófono desconocido",
+                DeviceKind::Other,
+                DeviceDirection::Input,
+            ),
+        ];
+        let devices = selectable_input_devices(candidates);
+        assert_eq!(
+            ids(&devices),
+            vec![
+                "pipewire:alsa_input.usb-mic",
+                "pipewire:bluez-headset",
+                "pipewire:unknown-input"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_system_default_is_listed_first() {
+        let mut default = candidate(
+            "pipewire:input_default",
+            "default_input",
+            DeviceKind::Other,
+            DeviceDirection::Input,
+        );
+        default.is_default = true;
+        let candidates = vec![
+            candidate(
+                "pipewire:alsa_input.usb-mic",
+                "Micrófono USB",
+                DeviceKind::Microphone,
+                DeviceDirection::Input,
+            ),
+            default,
+            candidate(
+                "pipewire:alsa_input.internal",
+                "Micrófono interno",
+                DeviceKind::Microphone,
+                DeviceDirection::Input,
+            ),
+        ];
+        let devices = selectable_input_devices(candidates);
+        assert_eq!(
+            ids(&devices),
+            vec![
+                "pipewire:input_default",
+                "pipewire:alsa_input.usb-mic",
+                "pipewire:alsa_input.internal"
+            ]
+        );
+        assert!(devices[0].is_default);
+    }
+
+    #[test]
+    fn output_id_without_a_description_is_filtered_by_name() {
+        let candidates = vec![
+            candidate(
+                "pipewire:alsa_output.pci-0000_08_00.4.iec958-stereo",
+                "Estéreo digital (IEC958)",
+                DeviceKind::Other,
+                DeviceDirection::Input,
+            ),
+            candidate(
+                "pipewire:alsa_input.usb-mic",
+                "Micrófono USB",
+                DeviceKind::Other,
+                DeviceDirection::Input,
+            ),
+        ];
+        assert_eq!(
+            ids(&selectable_input_devices(candidates)),
+            vec!["pipewire:alsa_input.usb-mic"]
+        );
+    }
 }

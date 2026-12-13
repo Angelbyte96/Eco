@@ -5,10 +5,12 @@
 //! state machine, the headless `eco serve` and the GPUI window all speak the
 //! same vocabulary. Nothing here touches audio, threads or a window.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::error::UserError;
 use crate::session::DictationState;
+use crate::settings::{Acceleration, Settings};
 
 /// State of the transcription models, shown by the UI and used to decide
 /// whether a dictation can be transcribed yet.
@@ -65,6 +67,14 @@ pub enum DriverEvent {
     Notice(String),
     /// The driver is stopping (IPC `quit`): the window must close.
     Stopped,
+    /// The full history, newest first (S12).
+    History(Vec<HistoryItem>),
+    /// Id of the history entry for the transcript that just finished.
+    HistorySaved(i64),
+    /// Microphones offered by the settings selector (S13).
+    Devices(Vec<MicrophoneInfo>),
+    /// Settings changed (by the UI or on startup); the window refreshes its panel.
+    Settings(Settings),
 }
 
 /// Commands the UI or the IPC server send to the driver.
@@ -82,6 +92,18 @@ pub enum DriverCommand {
     Snapshot(flume::Sender<Snapshot>),
     /// Stop the driver, closing an open recording.
     Quit,
+    /// S11: turn automatic copy on or off.
+    SetAutoCopy(bool),
+    /// S13: pick a microphone id, or `None` for the system default.
+    SetMicrophone(Option<String>),
+    /// S20: change the Whisper backend and reload the model in the background.
+    SetAcceleration(Acceleration),
+    /// S12: store the edited text of a history entry.
+    SaveHistoryText { id: i64, text: String },
+    /// S12: ask for the history list (answered with [`DriverEvent::History`]).
+    LoadHistory,
+    /// S13: ask for the filtered microphone list (answered with [`DriverEvent::Devices`]).
+    LoadDevices,
 }
 
 /// A point-in-time view of the driver, used for IPC replies.
@@ -90,6 +112,25 @@ pub struct Snapshot {
     pub state: DictationState,
     /// Extra protocol detail: transcript, percentage or error message.
     pub detail: Option<String>,
+}
+
+/// One saved dictation (S12): date, duration, audio file and text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryItem {
+    pub id: i64,
+    /// RFC 3339 timestamp in local time.
+    pub created_at: String,
+    pub duration: Duration,
+    pub audio_path: PathBuf,
+    pub text: String,
+}
+
+/// A microphone the settings panel can offer (S13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicrophoneInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
 }
 
 /// How the driver announces a finished transcript.

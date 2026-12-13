@@ -1,0 +1,273 @@
+//! Dictation history stored in SQLite at [`eco_core::AppPaths::history_db`].
+//!
+//! Every finished dictation saves its date, duration, audio path and text
+//! (S12). Edits made in the editor are written back with [`History::update_text`].
+//! Nothing here knows about the UI: entries are plain [`HistoryItem`] values.
+//!
+//! The schema is versioned in a `schema_version` table so future migrations can
+//! run in order on existing databases.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use eco_core::HistoryItem;
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// Schema version written by this build.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Migrations, applied in order; index + 1 is the version they reach.
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE dictations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        audio_path TEXT NOT NULL,
+        text TEXT NOT NULL
+    );
+    CREATE INDEX idx_dictations_created ON dictations (created_at DESC, id DESC);",
+];
+
+/// A dictation about to be stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEntry {
+    /// RFC 3339 timestamp in local time.
+    pub created_at: String,
+    pub duration: Duration,
+    pub audio_path: PathBuf,
+    pub text: String,
+}
+
+/// Failures opening or using the history database.
+#[derive(Debug, thiserror::Error)]
+pub enum HistoryError {
+    #[error("no se pudo abrir el historial en {path}: {source}")]
+    Open {
+        path: PathBuf,
+        source: rusqlite::Error,
+    },
+    #[error("no se pudo usar el historial: {0}")]
+    Sql(#[from] rusqlite::Error),
+}
+
+/// SQLite-backed history.
+pub struct History {
+    conn: Connection,
+}
+
+impl History {
+    /// Opens (and migrates) the database at `path`.
+    pub fn open(path: &Path) -> Result<Self, HistoryError> {
+        let conn = Connection::open(path).map_err(|source| HistoryError::Open {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let history = Self { conn };
+        history.migrate()?;
+        Ok(history)
+    }
+
+    /// Opens a private in-memory database (tests and previews).
+    pub fn in_memory() -> Result<Self, HistoryError> {
+        let history = Self {
+            conn: Connection::open_in_memory()?,
+        };
+        history.migrate()?;
+        Ok(history)
+    }
+
+    fn migrate(&self) -> Result<(), HistoryError> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);",
+        )?;
+        let current: u32 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |row| row.get(0),
+        )?;
+        for (index, sql) in MIGRATIONS.iter().enumerate() {
+            let version = index as u32 + 1;
+            if version <= current {
+                continue;
+            }
+            self.conn.execute_batch(sql)?;
+            self.conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                params![version],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Current schema version of the open database.
+    pub fn schema_version(&self) -> Result<u32, HistoryError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Stores a finished dictation and returns its id.
+    pub fn insert(&self, entry: &NewEntry) -> Result<i64, HistoryError> {
+        let duration_ms = i64::try_from(entry.duration.as_millis()).unwrap_or(i64::MAX);
+        self.conn.execute(
+            "INSERT INTO dictations (created_at, duration_ms, audio_path, text)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                entry.created_at,
+                duration_ms,
+                entry.audio_path.to_string_lossy(),
+                entry.text
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Saves the edited text of an entry. Returns whether it existed.
+    pub fn update_text(&self, id: i64, text: &str) -> Result<bool, HistoryError> {
+        let changed = self.conn.execute(
+            "UPDATE dictations SET text = ?2 WHERE id = ?1",
+            params![id, text],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// One entry by id.
+    pub fn get(&self, id: i64) -> Result<Option<HistoryItem>, HistoryError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, created_at, duration_ms, audio_path, text
+                 FROM dictations WHERE id = ?1",
+                params![id],
+                row_to_item,
+            )
+            .optional()?)
+    }
+
+    /// Every entry, newest first (by date, then insertion order).
+    pub fn list(&self) -> Result<Vec<HistoryItem>, HistoryError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, created_at, duration_ms, audio_path, text
+             FROM dictations ORDER BY created_at DESC, id DESC",
+        )?;
+        let items = statement.query_map([], row_to_item)?;
+        let mut list = Vec::new();
+        for item in items {
+            list.push(item?);
+        }
+        Ok(list)
+    }
+}
+
+fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryItem> {
+    let duration_ms: i64 = row.get(2)?;
+    Ok(HistoryItem {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        duration: Duration::from_millis(u64::try_from(duration_ms).unwrap_or(0)),
+        audio_path: PathBuf::from(row.get::<_, String>(3)?),
+        text: row.get(4)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(created_at: &str, text: &str) -> NewEntry {
+        NewEntry {
+            created_at: created_at.into(),
+            duration: Duration::from_millis(42_500),
+            audio_path: PathBuf::from("/tmp/dictado.wav"),
+            text: text.into(),
+        }
+    }
+
+    fn temp_db() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("history.sqlite3");
+        (dir, path)
+    }
+
+    #[test]
+    fn empty_database_migrates_to_the_current_version() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        assert_eq!(history.schema_version().expect("version"), SCHEMA_VERSION);
+        assert!(history.list().expect("lista").is_empty());
+        // Reopening keeps the version and does not re-run the migration.
+        drop(history);
+        let reopened = History::open(&path).expect("reabrir historial");
+        assert_eq!(reopened.schema_version().expect("version"), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn insert_stores_date_duration_audio_and_text() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let id = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "Hola, ¿qué tal?"))
+            .expect("insertar");
+        let stored = history.get(id).expect("leer").expect("existe");
+        assert_eq!(stored.id, id);
+        assert_eq!(stored.created_at, "2026-12-13T21:15:00-03:00");
+        assert_eq!(stored.duration, Duration::from_millis(42_500));
+        assert_eq!(stored.audio_path, PathBuf::from("/tmp/dictado.wav"));
+        assert_eq!(stored.text, "Hola, ¿qué tal?");
+    }
+
+    #[test]
+    fn editing_updates_the_stored_text() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let id = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "texto original"))
+            .expect("insertar");
+        assert!(history.update_text(id, "texto corregido").expect("editar"));
+        assert_eq!(
+            history.get(id).expect("leer").expect("existe").text,
+            "texto corregido"
+        );
+        assert!(!history.update_text(id + 1, "otro").expect("editar"));
+    }
+
+    #[test]
+    fn list_returns_newest_first() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let older = history
+            .insert(&entry("2026-12-12T10:00:00-03:00", "ayer"))
+            .expect("insertar");
+        let newer = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "hoy"))
+            .expect("insertar");
+        let ids: Vec<i64> = history
+            .list()
+            .expect("lista")
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(ids, vec![newer, older]);
+    }
+
+    #[test]
+    fn same_timestamp_keeps_the_newest_insertion_first() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        let first = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "uno"))
+            .expect("insertar");
+        let second = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "dos"))
+            .expect("insertar");
+        let ids: Vec<i64> = history
+            .list()
+            .expect("lista")
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(ids, vec![second, first]);
+    }
+}
