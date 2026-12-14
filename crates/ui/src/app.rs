@@ -454,6 +454,7 @@ impl Render for DictationView {
             .id("eco-body")
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -775,10 +776,32 @@ impl DictationView {
                 .items_center()
                 .gap_3()
                 .text_sm()
-                .child(div().w(px(120.)).font_family("monospace").child(row.date))
-                .child(div().w(px(48.)).child(row.duration))
-                .child(div().w(px(64.)).text_color(rgb(0x8a8a8a)).child(row.audio))
-                .child(div().flex_1().child(row.preview))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(120.))
+                        .font_family("monospace")
+                        .child(row.date),
+                )
+                .child(div().flex_none().w(px(48.)).child(row.duration))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(64.))
+                        .text_color(rgb(0x8a8a8a))
+                        .child(row.audio),
+                )
+                // The preview takes what is left and shrinks with the window, so
+                // the buttons stay inside the panel; long text ends in an ellipsis.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(row.preview),
+                )
                 .child(button(
                     format!("historial-ver-{id}"),
                     "Ver".to_string(),
@@ -838,6 +861,7 @@ fn button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .flex_none()
         .px_3()
         .py_1()
         .rounded_md()
