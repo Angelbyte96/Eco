@@ -1,6 +1,6 @@
 //! Local Spanish and English transcription for Eco.
 //!
-//! Pipeline: lossless WAV → 16 kHz mono ([`audio`]) → Silero VAD keeps only
+//! Pipeline: WAV (mono 16 kHz 16-bit, or older formats) → 16 kHz mono ([`audio`]) → Silero VAD keeps only
 //! speech ([`vad`]) → Whisper large-v3-turbo with the chosen language (or auto-detection)
 //! ([`transcriber`]). Models are downloaded and verified by [`models`].
 

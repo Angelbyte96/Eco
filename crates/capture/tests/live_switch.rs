@@ -10,7 +10,9 @@
 //!
 //! It records about 4 seconds into a temporary WAV, switching devices twice
 //! (to another microphone and back to the system default) and asking for a
-//! device that does not exist. Nothing touches the user's own recordings.
+//! device that does not exist. The file must stay one mono 16 kHz 16-bit
+//! recording (S3), not one file per device. Nothing touches the user's own
+//! recordings.
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -72,11 +74,13 @@ fn switching_microphones_live_keeps_one_recording() {
     sleep(Duration::from_secs(1));
 
     let summary = recorder.stop().expect("cerrar la grabación");
+    let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
     eprintln!(
-        "guardado {} ({:.2} s, {} reconexiones)",
+        "guardado {} ({:.2} s, {} reconexiones, {} bytes)",
         summary.path.display(),
         summary.duration.as_secs_f64(),
-        summary.reconnections
+        summary.reconnections,
+        size
     );
     assert_eq!(summary.error, None, "no se pierde audio al cambiar de dispositivo");
     assert!(
@@ -84,10 +88,19 @@ fn switching_microphones_live_keeps_one_recording() {
         "se grabaron {:?}, se esperaba al menos 3 s de audio continuo",
         summary.duration
     );
+    let written = frames(&path).expect("leer el WAV grabado");
+    assert_eq!(summary.frames, written, "el resumen cuenta lo escrito");
+    let spec = hound::WavReader::open(&path)
+        .expect("leer la cabecera del WAV grabado")
+        .spec();
+    assert_eq!(spec.channels, 1, "un solo archivo mono, aunque cambie el micrófono");
+    assert_eq!(spec.sample_rate, 16_000, "el archivo es de 16 kHz");
+    assert_eq!(spec.bits_per_sample, 16, "el archivo es de 16 bits");
+    assert_eq!(spec.sample_format, hound::SampleFormat::Int, "el archivo es PCM entero");
     assert_eq!(
-        summary.frames,
-        frames(&path).expect("leer el WAV grabado"),
-        "el resumen cuenta lo escrito"
+        summary.duration,
+        Duration::from_secs_f64(written as f64 / 16_000.0),
+        "la duración del resumen sigue la del archivo"
     );
     let events: Vec<RecorderEvent> = rx.drain().collect();
     assert!(

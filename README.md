@@ -19,7 +19,7 @@ quieras (con las pausas que necesites) y obtenés el texto listo para copiar, si
 ```
 crates/
 ├── core      Lógica sin UI: máquina de estados del dictado, rutas, errores para el usuario
-├── capture   Trait AudioSource + micrófono (cpal) + grabador WAV sin pérdida
+├── capture   Trait AudioSource + micrófono (cpal) + grabador WAV mono 16 kHz
 ├── dsp       Mezcla a mono, remuestreo (rubato) y medidor de nivel
 ├── transcribe Whisper (whisper-rs) + VAD Silero, descarga y verificación de modelos
 ├── ipc       Socket Unix (modo 0600), protocolo versionado y cliente/servidor de instancia única
@@ -32,9 +32,11 @@ Principios:
 
 - **Lo específico del SO vive en su propio crate.** La captura se hace detrás del trait `AudioSource`. Más
   adelante se suman `capture-linux` (PipeWire, audio del sistema) y `capture-windows` (WASAPI loopback).
-- **Se graba una sola vez, sin pérdida.** Cada dictado es un único WAV en `f32`, a la frecuencia y la cantidad
-  de canales nativas del micrófono. La copia a 16 kHz mono que necesita Whisper se calcula en memoria al
-  transcribir; no se guarda un segundo archivo.
+- **Se graba una sola vez, liviano.** Cada dictado se guarda como un único WAV mono, 16 kHz, 16 bits (PCM),
+  que es exactamente lo que consume el transcriptor. El micrófono sigue capturando con su propia frecuencia y
+  canales; el grabador mezcla a mono y remuestrea a 16 kHz en vivo mientras escribe. Un minuto ocupa ~1,9 MB
+  (unos 115 MB por hora) en lugar de los ~23 MB por minuto (1,4 GB por hora) del formato anterior en estéreo
+  48 kHz `f32`. Los audios viejos en otros formatos se siguen transcribiendo igual.
 - **La grabación nunca se corta sola.** Empieza y termina solo cuando vos lo indicás. El silencio no la detiene.
 - **Si se pierde el micrófono, se recupera solo.** Cuando el micrófono se desconecta o cambia el dispositivo
   por defecto, Eco reintenta cada 500 ms y sigue escribiendo en el *mismo* archivo. Si el dispositivo vuelve con
@@ -116,9 +118,24 @@ La ventana muestra:
   botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
 - **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
   ventana está tapada o en otra pantalla del escritorio.
+- **Ajustes** e **Historial** funcionan como pestañas: abrir una cierra la otra, y volver a tocar la
+  que está abierta la cierra.
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
   corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada. Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
+- **Limpieza del historial**: en **Historial**, la fila **Borrar historial:** borra las entradas
+  anteriores a «1 día», «7 días» o «30 días» (mismo criterio de días calendario que los audios: el
+  13, «1 día» borra el 12 y anteriores y conserva el 13) y **Todo**, que borra todas. Al borrar una
+  entrada se borra también su WAV con las mismas reglas: solo archivos dentro de `recordings/` y sin
+  seguir enlaces; un archivo guardado fuera de esa carpeta se conserva, pero la entrada se borra
+  igual. «Todo» pide confirmación: el botón pasa a «¿Seguro? Borrar todo» y hace falta un segundo
+  clic; tocar otro botón o cerrar el panel la cancela. En **Ajustes**, «Conservar historial» ofrece
+  «1 día», «7 días», «30 días» o «Nunca» (predeterminado: el historial no se limpia solo; un
+  `settings.json` viejo sin ese campo usa «Nunca»). La limpieza automática corre al arrancar y
+  después de cada dictado guardado; nunca borra la entrada ni el audio de un dictado en curso o en
+  transcripción, una fecha ilegible no se borra por antigüedad (sí con «Todo»), y un fallo se
+  registra con `tracing` y, en las acciones manuales, muestra un aviso en español sin detener Eco.
+  Después de borrar, la lista y «Audios: N» se actualizan.
 - **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
   (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire), «Idioma: Español /
   Inglés / Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca»

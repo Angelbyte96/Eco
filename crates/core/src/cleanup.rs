@@ -27,7 +27,7 @@ impl LocalDate {
     ///
     /// Howard Hinnant's civil-calendar algorithm: exact for every year the
     /// application can see, including leap days, without an external crate.
-    fn days_since_epoch(self) -> i64 {
+    pub(crate) fn days_since_epoch(self) -> i64 {
         let year = if self.month <= 2 {
             i64::from(self.year) - 1
         } else {

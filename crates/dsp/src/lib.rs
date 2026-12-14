@@ -80,6 +80,15 @@ pub fn resample_mono(input: &[f32], from_hz: u32, to_hz: u32) -> Result<Vec<f32>
     Ok(output.take_data())
 }
 
+/// Converts one `f32` sample in `[-1.0, 1.0]` to 16-bit PCM.
+///
+/// Out-of-range input is clamped instead of wrapping around, which would turn a
+/// loud peak into a loud click of the opposite sign (S3). `NaN` becomes silence.
+pub fn to_i16(sample: f32) -> i16 {
+    let scaled = (sample * f32::from(i16::MAX)).round();
+    scaled.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
 /// Downmixes and resamples interleaved audio to 16 kHz mono for Whisper.
 pub fn to_whisper_input(
     interleaved: &[f32],
@@ -288,6 +297,24 @@ mod tests {
         assert_eq!(out.len(), 48_000);
         let crossings = zero_crossings(&out);
         assert!((870..=890).contains(&crossings), "crossings = {crossings}");
+    }
+
+    #[test]
+    fn to_i16_rounds_and_reaches_full_scale() {
+        assert_eq!(to_i16(0.0), 0);
+        assert_eq!(to_i16(1.0), i16::MAX);
+        assert_eq!(to_i16(-1.0), -i16::MAX);
+        assert_eq!(to_i16(0.5), 16_384);
+        assert_eq!(to_i16(-0.5), -16_384);
+    }
+
+    #[test]
+    fn to_i16_clamps_out_of_range_instead_of_wrapping() {
+        assert_eq!(to_i16(2.0), i16::MAX);
+        assert_eq!(to_i16(-2.0), i16::MIN);
+        assert_eq!(to_i16(f32::INFINITY), i16::MAX);
+        assert_eq!(to_i16(f32::NEG_INFINITY), i16::MIN);
+        assert_eq!(to_i16(f32::NAN), 0);
     }
 
     #[test]
