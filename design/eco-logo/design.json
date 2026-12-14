@@ -1,0 +1,28 @@
+{
+  "title": "Logo de Eco",
+  "brief": "Logo de Eco: un micrófono con estilo neón que aluda al eco; base del indicador de la barra superior.",
+  "artboards": [
+    {
+      "file": "01-tubo-de-neon.html",
+      "title": "Tubo de neón",
+      "tradeoff": "El más fiel al cartel de neón: una sola línea continua con ondas de eco a los lados. Muy reconocible en grande; en 16 px pierde las ondas exteriores y queda como un micrófono de línea.",
+      "width": 1200,
+      "height": 1000
+    },
+    {
+      "file": "02-eco-repetido.html",
+      "title": "Eco repetido",
+      "tradeoff": "Cuenta la idea de «eco» sin ondas: el micrófono se repite detrás de sí mismo como un delay. Muy propio y memorable; la silueta rellena se lee mejor en tamaños chicos que una línea fina.",
+      "width": 1200,
+      "height": 1000
+    },
+    {
+      "file": "03-onda-en-capsula.html",
+      "title": "Onda en la cápsula",
+      "tradeoff": "Más «app»: insignia redondeada con la onda de voz dentro del micrófono. Es el que mejor anima (las barras se mueven al grabar) y el más claro como ícono de aplicación; es el menos «cartel de neón» de los tres.",
+      "width": 1200,
+      "height": 1000
+    }
+  ],
+  "feature": "odd/tasks/indicador-barra.md"
+}

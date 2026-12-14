@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 80 80" width="512" height="512" role="img" aria-label="Eco">
+  <title>Eco — Tubo de neón</title>
+  <defs>
+    <linearGradient id="01-tubo-de-neon-grad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3ee8ff"/><stop offset="1" stop-color="#b46bff"/>
+    </linearGradient>
+    <filter id="01-tubo-de-neon-glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="3.2" result="wide"/>
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.1" result="near"/>
+      <feMerge><feMergeNode in="wide"/><feMergeNode in="wide"/><feMergeNode in="near"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  
+      <g fill="none" stroke="url(#01-tubo-de-neon-grad)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" filter="url(#01-tubo-de-neon-glow)">
+        <rect x="24" y="7" width="16" height="28" rx="8"/><path d="M17 27v3a15 15 0 0 0 30 0v-3"/><path d="M32 45v9M24 56h16"/><path d="M10 15q-6 10 0 20M54 15q6 10 0 20"/>
+        <g opacity=".45"><path d="M4 10q-9 15 0 30M60 10q9 15 0 30"/></g>
+      </g>
+      <g fill="none" stroke="#fff" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity=".75">
+        <rect x="24" y="7" width="16" height="28" rx="8"/><path d="M17 27v3a15 15 0 0 0 30 0v-3"/><path d="M32 45v9M24 56h16"/><path d="M10 15q-6 10 0 20M54 15q6 10 0 20"/>
+      </g>
+</svg>
