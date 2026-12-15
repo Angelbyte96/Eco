@@ -60,7 +60,8 @@ const ACTIVITY_HEIGHT: f32 = 44.;
 /// No window is opened at startup: only the top-bar indicator appears, and the
 /// window is created the first time a section is asked for. Closing it with
 /// the X only drops it, because the application quits explicitly
-/// (`QuitMode::Explicit`) when «Salir» or an IPC `quit` arrives.
+/// (`QuitMode::Explicit`) when «Salir» or an IPC `quit` arrives. Without an
+/// indicator the window shows at startup and closing it quits ([`quit_mode`]).
 pub fn run(channels: UiChannels) -> anyhow::Result<()> {
     let UiChannels {
         events,
@@ -73,7 +74,7 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
     // case keeps the window on screen.
     let start_hidden = tray.is_some();
     gpui_platform::application()
-        .with_quit_mode(gpui::QuitMode::Explicit)
+        .with_quit_mode(quit_mode(start_hidden))
         .run(move |cx: &mut App| {
             // S15: the models load in the background from startup, whether or
             // not a window is ever opened (it used to wait for the window).
@@ -111,6 +112,19 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
             cx.activate(true);
         });
     Ok(())
+}
+
+/// When the application quits on its own (S5).
+///
+/// With the indicator, closing the window only hides Eco and «Salir» quits it.
+/// Without one, the window is the only way to reach Eco, so closing it quits
+/// (as before the indicator) instead of leaving an unreachable process.
+fn quit_mode(has_indicator: bool) -> gpui::QuitMode {
+    if has_indicator {
+        gpui::QuitMode::Explicit
+    } else {
+        gpui::QuitMode::LastWindowClosed
+    }
 }
 
 /// Options of the dictation window: size, title and the Wayland `app_id` (S6).
@@ -1136,5 +1150,16 @@ impl Render for EditorView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .child(lines_column)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_window_quits_only_without_an_indicator() {
+        assert_eq!(quit_mode(true), gpui::QuitMode::Explicit);
+        assert_eq!(quit_mode(false), gpui::QuitMode::LastWindowClosed);
     }
 }
