@@ -35,5 +35,8 @@ chrono.workspace = true
 ctrlc.workspace = true
 flume.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true
