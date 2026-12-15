@@ -225,7 +225,7 @@ si no está definido usa `~/.local/share`):
 
 | Archivo | Contenido |
 |---|---|
-| `applications/eco.desktop` | lanzador: `Name=Eco`, `Exec=<ruta absoluta del ejecutable>`, `Icon=eco`, `StartupWMClass=eco`, `Categories=Utility;AudioVideo;` |
+| `applications/eco.desktop` | lanzador: `Name=Eco`, `Exec=<ruta absoluta del ejecutable>`, `Icon=eco`, `StartupWMClass=eco`, `Categories=Utility;` |
 | `icons/hicolor/scalable/apps/eco.svg` | el logo en neón (va embebido en el binario) |
 
 Así el menú de aplicaciones, el Dock y la lista de ventanas muestran el logo de Eco en lugar del
@@ -257,11 +257,11 @@ cargo test -p eco-transcribe --release -- --ignored
 
 La ventana (`eco` / `eco ui`) y `eco serve` comparten el mismo driver de dictado y el mismo socket
 `$XDG_RUNTIME_DIR/eco.sock` (solo tu usuario, permisos `0600`). `eco toggle-dictado` manda el comando a
-la instancia en ejecución; si no hay ninguna, **abre la ventana desacoplada** y espera hasta 5 s a que
+la instancia en ejecución; si no hay ninguna, **inicia Eco desacoplado** (con el icono en la barra; sin la extensión AppIndicator, con la ventana) y espera hasta 5 s a que
 escuche. El primer *toggle* empieza a grabar, el segundo detiene y transcribe en segundo plano.
 
 ```bash
-eco                              # abre la ventana (lo normal para el atajo)
+eco                              # inicia Eco con el icono en la barra (lo normal para el atajo)
 eco serve                        # alternativa headless, sin ventana
 eco toggle-dictado              # empieza o termina un dictado en la instancia viva
 ```
