@@ -325,7 +325,10 @@ impl IconClock {
         let Some((at, kind, frame)) = self.unconfirmed.take() else {
             return;
         };
-        if self.drawn != kind {
+        // R4-002: a repaired still icon is what the bar shows from now on, so
+        // its hold restarts too, like a kind that reaches the bar for the first time.
+        let repaired = self.repair && self.drawn == kind;
+        if self.drawn != kind || repaired {
             self.drawn = kind;
             if kind == self.requested {
                 // R3-001: the kind reaches the bar now, so its hold (and its
@@ -1422,15 +1425,21 @@ mod tests {
         replay.state(ready("hola"));
         replay.run_for(Duration::from_secs(2));
         replay.state(ready("hola"));
-        replay.run_for(Duration::from_secs(3));
+        replay.run_for(Duration::from_secs(4));
 
         assert_eq!(
             replay.kind_at(ready_at + Duration::from_millis(2900)),
             Some(IconKind::Ready),
             "el segundo «ready» recortó el check"
         );
+        // R4-002: the repeated ready re-pushes the check (it may have been
+        // dropped), so its full hold runs from that push, 2 s after the first.
         assert_eq!(
-            replay.kind_at(ready_at + Duration::from_millis(3400)),
+            replay.kind_at(ready_at + Duration::from_millis(4900)),
+            Some(IconKind::Ready)
+        );
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_millis(5400)),
             Some(IconKind::Idle)
         );
     }
@@ -1570,6 +1579,30 @@ mod tests {
             Some((IconKind::Ready, 0)),
             "un «ready» repetido no repara el check perdido"
         );
+    }
+
+    #[test]
+    fn a_repaired_check_keeps_its_full_hold() {
+        // R4-002: the first check push was accepted by ksni but dropped by the
+        // bar; the repair near the end of its hold must restart READY_HOLD, or the
+        // repaired check only flashes.
+        let base = Instant::now();
+        let mut clock = IconClock::new(base);
+        let at = base + Duration::from_secs(1);
+        clock.on_state(IconKind::Ready, at);
+        assert_eq!(clock.push(at), Some((IconKind::Ready, 0)));
+        clock.confirm(true);
+        let repair = at + READY_HOLD - Duration::from_millis(200);
+        clock.on_state(IconKind::Ready, repair);
+        assert_eq!(clock.push(repair), Some((IconKind::Ready, 0)));
+        clock.confirm(true);
+        let later = repair + READY_HOLD - Duration::from_millis(100);
+        assert_eq!(
+            clock.tick(later).0,
+            IconKind::Ready,
+            "el check reparado solo parpadeó"
+        );
+        assert_eq!(clock.tick(repair + READY_HOLD).0, IconKind::Idle);
     }
 
     #[test]
