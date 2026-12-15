@@ -215,14 +215,22 @@ pub struct IconClock {
     /// Kind the driver asked for, before the working hold and the check (S9).
     requested: IconKind,
     /// When `requested` starts being shown. It lies in the future while a kind
-    /// change waits for the bar to be quiet (S10).
+    /// change waits for the bar to be quiet (S10), and it is rebased to the push
+    /// the bar really took, so the holds run from the icon reaching the bar and
+    /// not from the moment it was asked for (R3-001).
     requested_at: Instant,
+    /// Kind the bar took last, so what it draws now.
+    drawn: IconKind,
     /// A check waiting for the moving icon to be seen long enough (S9).
     pending: Option<IconKind>,
-    /// Last `(kind, frame)` pushed to the bar.
-    pushed: Option<(IconKind, usize)>,
-    /// When that push happened.
+    /// Last `(kind, frame)` the bar took.
+    acknowledged: Option<(IconKind, usize)>,
+    /// Frame pushed whose `Handle::update` result is not known yet (R4-001).
+    unconfirmed: Option<(Instant, IconKind, usize)>,
+    /// When the last frame was pushed; the quiet gap runs from here (S10).
     pushed_at: Option<Instant>,
+    /// A repeated still state asked for its icon to be pushed once more (R4-001).
+    repair: bool,
 }
 
 impl IconClock {
@@ -231,16 +239,19 @@ impl IconClock {
         Self {
             requested: IconKind::Idle,
             requested_at: now,
+            drawn: IconKind::Idle,
             pending: None,
-            pushed: None,
+            acknowledged: Some((IconKind::Idle, 0)),
+            unconfirmed: None,
             pushed_at: None,
+            repair: false,
         }
     }
 
     /// Applies one dictation state. Only a different icon restarts the animation
     /// and the check, so progress updates keep the frames cycling.
     pub fn on_state(&mut self, next: IconKind, now: Instant) {
-        let elapsed = now.saturating_duration_since(self.requested_at);
+        let elapsed = self.shown_for(now);
         if holds_working(self.requested, next, elapsed) {
             // S9: the check waits; the menu gets the text right away.
             self.pending = Some(next);
@@ -250,39 +261,86 @@ impl IconClock {
         if restarts_clock(self.requested, next) {
             self.requested = next;
             self.requested_at = self.quiet_start(now);
+        } else if self.pushed_at.is_some()
+            && frame_count(next) == 1
+            && shown_kind(self.requested, elapsed) == next
+        {
+            // R4-001: a still icon is pushed only once, and the bar may have
+            // dropped it, so the driver repeating that state asks for another
+            // push (bounded by the quiet gap in `push` and `wait`).
+            self.repair = true;
         }
     }
 
     /// The icon the bar should show now, once a deferred check is released.
     pub fn tick(&mut self, now: Instant) -> (IconKind, usize) {
-        if let Some(next) = self.pending {
-            let elapsed = now.saturating_duration_since(self.requested_at);
-            if !holds_working(self.requested, next, elapsed) {
-                self.pending = None;
-                self.requested = next;
-                self.requested_at = self.quiet_start(now);
-            }
+        if let Some(next) = self.pending
+            && !holds_working(self.requested, next, self.shown_for(now))
+        {
+            self.pending = None;
+            self.requested = next;
+            self.requested_at = self.quiet_start(now);
         }
-        let elapsed = now.saturating_duration_since(self.requested_at);
+        let elapsed = self.shown_for(now);
         let shown = shown_kind(self.requested, elapsed);
         (shown, frame_at(shown, elapsed))
     }
 
     /// The update to push now, if any: a new frame, and for a different icon also
     /// a bar that had [`QUIET_GAP`] to read the previous one (S10).
+    ///
+    /// The frame only counts as drawn once [`Self::confirm`] answers: a push the
+    /// bar never took is offered again after the quiet gap (R4-001).
     pub fn push(&mut self, now: Instant) -> Option<(IconKind, usize)> {
         let next = self.tick(now);
-        if now < self.requested_at || self.pushed == Some(next) {
+        if now < self.requested_at {
+            // A kind change still waits for the quiet bar, and it supersedes any
+            // frame the bar did not take before.
+            self.unconfirmed = None;
             return None;
         }
-        self.pushed = Some(next);
+        let retry = self.retry_due(now);
+        if self.acknowledged == Some(next) && !retry && !self.repair_due(now) {
+            return None;
+        }
+        if self.unconfirmed_matches(next) && !retry {
+            return None;
+        }
+        self.unconfirmed = Some((now, next.0, next.1));
         self.pushed_at = Some(now);
         Some(next)
     }
 
+    /// Records whether the bar took the frame [`Self::push`] returned (R4-001).
+    ///
+    /// ksni's `Handle::update` answers `None` only when the item is gone, but an
+    /// update is not drawn before it returns either, so only an accepted frame
+    /// counts as drawn and a failed push stays retryable instead of lost.
+    pub fn confirm(&mut self, accepted: bool) {
+        if !accepted {
+            // Not taken: the attempt stays outstanding, so `push` offers it again
+            // only after the quiet gap and `wait` schedules that retry (R4-001).
+            return;
+        }
+        let Some((at, kind, frame)) = self.unconfirmed.take() else {
+            return;
+        };
+        if self.drawn != kind {
+            self.drawn = kind;
+            if kind == self.requested {
+                // R3-001: the kind reaches the bar now, so its hold (and its
+                // animation) starts here and not at the requested moment, which
+                // a late wake leaves far in the past.
+                self.requested_at = at;
+            }
+        }
+        self.acknowledged = Some((kind, frame));
+        self.repair = false;
+    }
+
     /// How long the driver may sleep; `None` blocks until the next update.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
-        let elapsed = now.saturating_duration_since(self.requested_at);
+        let elapsed = self.shown_for(now);
         let mut wait = next_wait(self.requested, elapsed);
         if now < self.requested_at {
             // A kind change held back by the quiet gap has its own deadline.
@@ -291,7 +349,46 @@ impl IconClock {
         if self.pending.is_some() {
             wait = sooner(wait, WORKING_HOLD.saturating_sub(elapsed));
         }
+        if self.unconfirmed.is_some() || self.repair {
+            // A frame the bar did not take, or the repeat the driver asked for,
+            // goes out once the bar is quiet again (R4-001): retries are bounded
+            // by the quiet gap and also wait for a held-back kind change.
+            let at = self.requested_at.max(self.quiet_deadline().unwrap_or(now));
+            wait = sooner(wait, at.saturating_duration_since(now));
+        }
         wait
+    }
+
+    /// How long the requested kind has been on the bar.
+    ///
+    /// Zero until a push draws it: `requested_at` is either the earliest moment
+    /// that may happen or the moment it did (`confirm`), never the request.
+    fn shown_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.requested_at)
+    }
+
+    /// Whether the bar still owes an answer for the last push and had the quiet
+    /// gap to give it (R4-001).
+    fn retry_due(&self, now: Instant) -> bool {
+        self.unconfirmed.is_some() && self.quiet_deadline().is_some_and(|at| now >= at)
+    }
+
+    /// Whether the repeat the driver asked for may go out now: only once the bar
+    /// had [`QUIET_GAP`] since the last push, so it never becomes a busy loop
+    /// (R4-001).
+    fn repair_due(&self, now: Instant) -> bool {
+        self.repair && self.quiet_deadline().is_some_and(|at| now >= at)
+    }
+
+    /// Whether the unanswered push is exactly this frame.
+    fn unconfirmed_matches(&self, next: (IconKind, usize)) -> bool {
+        self.unconfirmed
+            .is_some_and(|(_, kind, frame)| (kind, frame) == next)
+    }
+
+    /// The moment the bar had [`QUIET_GAP`] after the last push (S10).
+    fn quiet_deadline(&self) -> Option<Instant> {
+        self.pushed_at.map(|at| at + QUIET_GAP)
     }
 
     /// When a kind change may start being shown: never right behind a push, so
@@ -318,11 +415,13 @@ fn first_of_kind(logged: Option<IconKind>, kind: IconKind) -> bool {
 /// The glyph for one frame, with `currentColor` re-tinted and the layers chosen.
 pub fn icon_svg(kind: IconKind, frame: usize) -> String {
     let frame = frame % frame_count(kind);
-    // S9/L15: while transcribing the full green microphone sends sound waves
-    // to both sides; no other state draws them.
+    // S9/L15: while transcribing the whole microphone sends sound waves to both
+    // sides; no other state draws them.
     let (inner, outer) = if kind == IconKind::Working { WAVE_FRAMES[frame] } else { (false, false) };
     let layer = |shown: bool| if shown { SHOWN } else { HIDDEN };
-    let (onda, check, dot) = match kind {
+    // R2-002: the layer is the microphone itself (capsule, stand, collar), so it
+    // is not named after the wave of the logo it came from.
+    let (mic, check, dot) = match kind {
         IconKind::Recording => (SHOWN, HIDDEN, SHOWN),
         IconKind::Working => (SHOWN, HIDDEN, HIDDEN),
         IconKind::Ready => (HIDDEN, SHOWN, HIDDEN),
@@ -330,7 +429,7 @@ pub fn icon_svg(kind: IconKind, frame: usize) -> String {
     };
     TRAY_SVG
         .replace("currentColor", kind.color())
-        .replace("{{ONDA}}", onda)
+        .replace("{{MIC}}", mic)
         .replace("{{WAVE_IN}}", layer(inner))
         .replace("{{WAVE_OUT}}", layer(outer))
         .replace("{{CHECK}}", check)
@@ -619,27 +718,50 @@ fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<Tray
         };
         match received {
             Ok(TrayUpdate::State(next)) => {
-                clock.on_state(icon_kind(&next), Instant::now());
+                let now = Instant::now();
+                clock.on_state(icon_kind(&next), now);
                 // One update per change: the menu and the icon travel together,
                 // and the icon only when the clock says the bar is ready for it
                 // (S10). The menu never waits, so the text stays reachable (S9).
-                match clock.push(Instant::now()) {
+                match clock.push(now) {
                     Some((kind, frame)) => {
-                        let _ = handle.update(move |tray| {
-                            tray.set_state(next);
-                            tray.set_icon(kind, frame);
-                        });
+                        let taken = handle
+                            .update(move |tray| {
+                                tray.set_state(next);
+                                tray.set_icon(kind, frame);
+                            })
+                            .is_some();
+                        // R4-001: the frame only counts as drawn once the item
+                        // took it, so a failed push is retried instead of lost.
+                        clock.confirm(taken);
+                        if !taken {
+                            warn!("el icono de la barra ya no acepta actualizaciones");
+                            break;
+                        }
                         logged = log_icon(logged, kind);
                     }
                     None => {
-                        let _ = handle.update(move |tray| tray.set_state(next));
+                        // The menu still follows the state even when the icon
+                        // has to wait for the bar (S9).
+                        if handle.update(move |tray| tray.set_state(next)).is_none() {
+                            warn!("el icono de la barra ya no acepta actualizaciones");
+                            break;
+                        }
                     }
                 }
             }
             Ok(TrayUpdate::Stop) => break,
             Err(RecvTimeoutError::Timeout) => {
-                if let Some((kind, frame)) = clock.push(Instant::now()) {
-                    let _ = handle.update(move |tray| tray.set_icon(kind, frame));
+                let now = Instant::now();
+                if let Some((kind, frame)) = clock.push(now) {
+                    let taken = handle
+                        .update(move |tray| tray.set_icon(kind, frame))
+                        .is_some();
+                    clock.confirm(taken);
+                    if !taken {
+                        warn!("el icono de la barra ya no acepta actualizaciones");
+                        break;
+                    }
                     logged = log_icon(logged, kind);
                 }
             }
@@ -975,9 +1097,9 @@ mod tests {
     }
 
     #[test]
-    fn working_is_the_full_green_microphone() {
+    fn working_is_the_full_microphone() {
         // L14: "Lo del micrófono verde me gustaba" — the whole glyph, stand
-        // included, in the brand colour; waves never appear at rest.
+        // included, in the brand cyan (L21); waves never appear at rest.
         let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
         let stand = (32, 52);
         for frame in 0..frame_count(IconKind::Working) {
@@ -1086,6 +1208,13 @@ mod tests {
             self.push();
         }
 
+        /// The scheduler woke the thread late: the clock jumps over the waits it
+        /// asked for, as a busy host or a suspend would (R3-001).
+        fn wake_late(&mut self, span: Duration) {
+            self.now += span;
+            self.push();
+        }
+
         /// Runs the thread's loop for `span`, honouring the waits it asks for.
         fn run_for(&mut self, span: Duration) {
             let end = self.now + span;
@@ -1106,6 +1235,9 @@ mod tests {
 
         fn push(&mut self) {
             if let Some((kind, frame)) = self.clock.push(self.now) {
+                // The fake item takes every update, like `run_indicator` when
+                // `Handle::update` answers (R4-001).
+                self.clock.confirm(true);
                 self.pushes.push((self.at(), kind, frame));
             }
         }
@@ -1204,8 +1336,9 @@ mod tests {
         // updates keep the animation cycling instead of restarting it.
         let mut replay = Replay::new();
         replay.state(DictationState::Recording);
-        replay.run_for(Duration::from_secs(1));
-        let working_at = replay.at();
+        // The model starts while the bar still has to read the recording frame,
+        // so the swap really waits for the quiet gap (R2-001).
+        replay.run_for(Duration::from_millis(200));
         replay.state(DictationState::WaitingForModel);
         replay.run_for(Duration::from_millis(400));
         replay.state(DictationState::Transcribing { progress: 1 });
@@ -1216,10 +1349,13 @@ mod tests {
         let frames = replay.frames_of(IconKind::Working);
         // The animation starts with the moving icon and keeps cycling through the
         // progress updates instead of jumping back to the first frame.
+        //
+        // R2-001: the recording frame went out at the start, so the bar is quiet
+        // again at QUIET_GAP — later than the state that asks for the animation.
         assert_eq!(
             frames.first().map(|(at, _)| *at),
-            Some(working_at),
-            "el icono en movimiento no aparece al instante"
+            Some(QUIET_GAP),
+            "el icono en movimiento no esperó al silencio de la barra"
         );
         assert_eq!(
             frames.iter().take(5).map(|(_, frame)| *frame).collect::<Vec<_>>(),
@@ -1243,7 +1379,8 @@ mod tests {
 
     #[test]
     fn a_new_recording_does_not_wait_for_the_check() {
-        // S2: only the check waits; a new recording replaces the icon at once.
+        // S2: only the check waits; the new recording still waits for the quiet
+        // gap the bar needs (QUIET_GAP), but never for the check.
         let mut replay = Replay::new();
         replay.state(DictationState::Recording);
         replay.run_for(Duration::from_secs(1));
@@ -1337,6 +1474,166 @@ mod tests {
         assert!(
             pushed_at.is_some_and(|at| at <= ready_at + QUIET_GAP),
             "el check se empujó en {pushed_at:?}"
+        );
+    }
+
+    #[test]
+    fn a_late_wake_still_shows_the_check_for_ready_hold() {
+        // R3-001: the check lasts READY_HOLD from the push that really drew it.
+        // A late wake lands well after the quiet gap the thread asked for, so a
+        // hold measured from the requested time would cut the check short.
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(1));
+        replay.state(DictationState::WaitingForModel);
+        replay.run_for(Duration::from_secs(2));
+        replay.state(ready("hola"));
+        // The thread asked for the quiet gap and woke up a second late.
+        replay.wake_late(Duration::from_secs(1));
+
+        let pushed_at = replay
+            .pushes
+            .iter()
+            .rev()
+            .find(|(_, kind, _)| *kind == IconKind::Ready)
+            .map(|(at, _, _)| *at)
+            .expect("el check no llegó a la barra");
+        assert_eq!(pushed_at, replay.at(), "el check se empujó en la vigilia tardía");
+        replay.run_for(READY_HOLD - Duration::from_millis(100));
+        assert_eq!(
+            replay.kind_at(pushed_at + READY_HOLD - Duration::from_millis(100)),
+            Some(IconKind::Ready),
+            "la vigilia tardía recortó el check"
+        );
+        replay.run_for(Duration::from_millis(200));
+        assert_eq!(
+            replay.kind_at(pushed_at + READY_HOLD + Duration::from_millis(100)),
+            Some(IconKind::Idle)
+        );
+    }
+
+    #[test]
+    fn a_late_wake_still_shows_the_moving_icon_for_working_hold() {
+        // R3-001: WORKING_HOLD runs from the push that drew the moving icon. A
+        // late wake may push it long after the requested time; a hold measured
+        // from the request would let the check skip the animation.
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_millis(200));
+        replay.state(DictationState::WaitingForModel);
+        // The thread asked for the quiet gap and woke up two seconds late.
+        replay.wake_late(Duration::from_secs(2));
+        let working_at = replay.at();
+        assert_eq!(
+            replay.pushes.last().map(|(at, kind, _)| (*at, *kind)),
+            Some((working_at, IconKind::Working)),
+            "el icono en movimiento no se empujó en la vigilia tardía"
+        );
+
+        // A ready right after that late push still keeps the moving icon for
+        // WORKING_HOLD counted from its push.
+        replay.state(ready("hola"));
+        replay.run_for(WORKING_HOLD - Duration::from_millis(100));
+        assert!(
+            replay
+                .pushes
+                .iter()
+                .filter(|(at, _, _)| *at >= working_at)
+                .all(|(_, kind, _)| *kind == IconKind::Working),
+            "el check se adelantó al icono en movimiento: {:?}",
+            replay.pushes
+        );
+        replay.run_for(QUIET_GAP + Duration::from_millis(200));
+        assert_eq!(
+            replay.kind_at(
+                working_at + WORKING_HOLD + QUIET_GAP + Duration::from_millis(100)
+            ),
+            Some(IconKind::Ready)
+        );
+    }
+
+    #[test]
+    fn a_repeated_still_state_repairs_a_dropped_push() {
+        // R4-001: the bar can drop a NewIcon (L18) and a push is only a request,
+        // so repeating the same still state must push the icon again instead of
+        // leaving the bar on the previous glyph.
+        let base = Instant::now();
+        let mut clock = IconClock::new(base);
+        let at = base + Duration::from_secs(1);
+        clock.on_state(IconKind::Ready, at);
+        assert_eq!(clock.push(at), Some((IconKind::Ready, 0)));
+        // The driver reports the same ready again: the check goes out once more.
+        let again = at + Duration::from_millis(400);
+        clock.on_state(IconKind::Ready, again);
+        assert_eq!(
+            clock.push(again),
+            Some((IconKind::Ready, 0)),
+            "un «ready» repetido no repara el check perdido"
+        );
+    }
+
+    #[test]
+    fn a_push_the_bar_never_took_is_retried() {
+        // R4-001: `Handle::update` is the only answer ksni gives, so a frame it
+        // did not take stays unsent and goes out again once the bar had its quiet
+        // gap instead of leaving the previous glyph on screen.
+        let base = Instant::now();
+        let mut clock = IconClock::new(base);
+        let at = base + Duration::from_secs(1);
+        clock.on_state(IconKind::Ready, at);
+        assert_eq!(clock.push(at), Some((IconKind::Ready, 0)));
+        clock.confirm(false);
+        // Right away the bar still needs its pause, and the thread is told to
+        // wake up exactly when the gap is over.
+        assert_eq!(clock.push(at + Duration::from_millis(100)), None);
+        assert_eq!(
+            clock.wait(at + Duration::from_millis(100)),
+            Some(QUIET_GAP - Duration::from_millis(100))
+        );
+        assert_eq!(clock.push(at + QUIET_GAP), Some((IconKind::Ready, 0)));
+        clock.confirm(true);
+        // Taken: the same frame is not offered again, so the retry cannot loop.
+        assert_eq!(clock.push(at + QUIET_GAP), None);
+    }
+
+    #[test]
+    fn a_repaired_icon_waits_for_the_quiet_gap() {
+        // R4-001: the repeat is pushed once and only after the quiet gap, so a
+        // driver stuck on the same state cannot turn the repair into a loop.
+        let base = Instant::now();
+        let mut clock = IconClock::new(base);
+        let at = base + Duration::from_secs(1);
+        clock.on_state(IconKind::Ready, at);
+        assert_eq!(clock.push(at), Some((IconKind::Ready, 0)));
+        clock.confirm(true);
+        clock.on_state(IconKind::Ready, at);
+        assert_eq!(
+            clock.push(at + Duration::from_millis(100)),
+            None,
+            "la repetición no esperó al silencio de la barra"
+        );
+        assert_eq!(
+            clock.wait(at + Duration::from_millis(100)),
+            Some(QUIET_GAP - Duration::from_millis(100))
+        );
+        assert_eq!(clock.push(at + QUIET_GAP), Some((IconKind::Ready, 0)));
+        clock.confirm(true);
+        assert_eq!(clock.push(at + QUIET_GAP), None);
+    }
+
+    #[test]
+    fn a_repeated_rest_state_never_wakes_the_thread() {
+        // R4-001: the item is already registered with the rest glyph, so a
+        // repeated idle state must not arm a repair that would wake the thread
+        // forever looking for a push that is not needed.
+        let base = Instant::now();
+        let mut clock = IconClock::new(base);
+        clock.on_state(IconKind::Idle, base);
+        assert_eq!(clock.push(base), None);
+        assert_eq!(
+            clock.wait(base),
+            None,
+            "el hilo no puede quedar en vigilia continua"
         );
     }
 
