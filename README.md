@@ -173,7 +173,7 @@ El icono sigue el estado del dictado:
 |---|---|
 | En reposo | glifo gris (`#c9ccd1`) |
 | Grabando (o reconectando el micrófono) | glifo rojo (`#ff3b4e`) con un punto |
-| Esperando el modelo / transcribiendo | micrófono completo en verde neón (`#39ffb0`) con ondas de sonido que salen a los dos lados (cuatro fotogramas cada 150 ms); se ve al menos 1,2 s aunque la transcripción termine antes (el texto no espera) |
+| Esperando el modelo / transcribiendo | micrófono completo en cian (`#3ee8ff`, el extremo cian del logo) con ondas de sonido que salen a los dos lados (cuatro fotogramas cada 150 ms); se ve al menos 1,2 s aunque la transcripción termine antes (el texto no espera) |
 | Transcripción lista | check verde durante ~3 s y después vuelve al reposo |
 | Error | glifo rojo, sin punto |
 

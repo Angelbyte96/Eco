@@ -47,7 +47,7 @@ pub const IDLE_COLOR: &str = "#c9ccd1";
 /// Recording colour: red with a dot (S2).
 pub const RECORDING_COLOR: &str = "#ff3b4e";
 /// Brand colour while the model or the transcription works (S2).
-pub const BRAND_COLOR: &str = "#39ffb0";
+pub const BRAND_COLOR: &str = "#3ee8ff";
 /// The check that celebrates a finished transcription (S2).
 pub const READY_COLOR: &str = "#3fb950";
 /// Errors use the same red as recording, without the dot (S2).
@@ -777,7 +777,9 @@ mod tests {
     fn colours_follow_the_state() {
         assert_eq!(IconKind::Idle.color(), "#c9ccd1");
         assert_eq!(IconKind::Recording.color(), "#ff3b4e");
-        assert_eq!(IconKind::Working.color(), "#39ffb0");
+        // L21: cyan end of the logo gradient, so working never reads as the
+        // green check (or as "listening").
+        assert_eq!(IconKind::Working.color(), "#3ee8ff");
         assert_eq!(IconKind::Ready.color(), "#3fb950");
         assert_eq!(IconKind::Error.color(), "#ff3b4e");
     }
