@@ -173,7 +173,7 @@ El icono sigue el estado del dictado:
 |---|---|
 | En reposo | glifo gris (`#c9ccd1`) |
 | Grabando (o reconectando el micrófono) | glifo rojo (`#ff3b4e`) con un punto |
-| Esperando el modelo / transcribiendo | solo la cápsula en verde neón (`#39ffb0`), sin el pie del micrófono, con la barra interna animada (cuatro fotogramas cada 150 ms); se ve al menos 1,2 s aunque la transcripción termine antes (el texto no espera) |
+| Esperando el modelo / transcribiendo | micrófono completo en verde neón (`#39ffb0`) con ondas de sonido que salen a los dos lados (cuatro fotogramas cada 150 ms); se ve al menos 1,2 s aunque la transcripción termine antes (el texto no espera) |
 | Transcripción lista | check verde durante ~3 s y después vuelve al reposo |
 | Error | glifo rojo, sin punto |
 
@@ -197,7 +197,8 @@ central** no hace nada. El atajo (`eco toggle-dictado`) graba y detiene sin abri
   **barra superior interna**, del ancho de la ventana y pegada al borde de arriba, con «Eco · dictado
   local» a la izquierda y tres botones a la derecha: **minimizar** (—), **maximizar/restaurar**
   (▢ / ❐) y **cerrar** (✕, que se pone rojo al pasar el mouse).
-- Se arrastra desde cualquier punto de esa barra (también desde el encabezado del estado), y con el
+- Se arrastra desde cualquier punto de esa barra fuera de los tres botones (también desde el
+  encabezado del estado), y con el
   botón derecho sobre ella se abre el menú de ventana del escritorio.
 - Al cerrarla con la **✕** (o Alt+F4) solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
   el próximo dictado se graba igual; para volver a verla usá el menú del icono, que la abre en la
