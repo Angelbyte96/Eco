@@ -262,12 +262,14 @@ impl IconClock {
             self.requested = next;
             self.requested_at = self.quiet_start(now);
         } else if self.pushed_at.is_some()
-            && frame_count(next) == 1
+            && matches!(next, IconKind::Ready | IconKind::Error)
             && shown_kind(self.requested, elapsed) == next
         {
-            // R4-001: a still icon is pushed only once, and the bar may have
-            // dropped it, so the driver repeating that state asks for another
-            // push (bounded by the quiet gap in `push` and `wait`).
+            // R4-001: the check and the error are pushed only once, and the bar
+            // may have dropped them, so the driver repeating that state asks for
+            // another push (bounded by the quiet gap in `push` and `wait`). The
+            // rest and recording glyphs stay for long and are never re-pushed
+            // (L23), so a repeated state cannot keep the thread awake.
             self.repair = true;
         }
     }
@@ -1668,6 +1670,23 @@ mod tests {
             None,
             "el hilo no puede quedar en vigilia continua"
         );
+    }
+
+    #[test]
+    fn only_the_check_and_the_error_are_repaired() {
+        // L23 R4-001/R2-002: after a dictation the rest (and recording) glyph
+        // stays on screen for long, so repeating those states must not re-push
+        // them every quiet gap; only the short-lived check and the error are.
+        let base = Instant::now();
+        let mut clock = IconClock::new(base);
+        let at = base + Duration::from_secs(1);
+        clock.on_state(IconKind::Recording, at);
+        assert_eq!(clock.push(at), Some((IconKind::Recording, 0)));
+        clock.confirm(true);
+        let again = at + Duration::from_secs(1);
+        clock.on_state(IconKind::Recording, again);
+        assert_eq!(clock.push(again), None, "la grabación no se repara");
+        assert_eq!(clock.wait(again), None, "sin vigilia por un estado quieto");
     }
 
     #[test]
