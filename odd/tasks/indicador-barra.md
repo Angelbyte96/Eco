@@ -34,7 +34,7 @@ the main window is only opened for reviewing text, history and settings. Branch 
 - [x] T14 S9 — Working icon cyan (L21) — inline — commit: (this commit; 312 passed, clippy clean, release OK)
 - [x] T16 — L20 advisories (R3-001, R4-001, R2-001..004) — worker — commit: 57a892d, correction 32e7a0f
 - [ ] T15 — User checks the cyan icon (PASS, L26) and the app icon after a restart (pending, next session) — user — commit: n/a
-- [ ] T17 — Publish as 9 stacked PRs to main (L26) — parent — commit: n/a
+- [x] T17 — Publish as 9 stacked PRs to main (L26) — parent — PRs #12-#20 (every slice tip: clippy clean, tests green 268→320)
 
 ## Log
 
