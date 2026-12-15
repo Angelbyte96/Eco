@@ -15,6 +15,8 @@ use ksni::blocking::TrayMethods;
 use resvg::{tiny_skia, usvg};
 use tracing::warn;
 
+use crate::presenter::UiSection;
+
 /// How long each animation frame stays on screen while transcribing (S2).
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -87,6 +89,19 @@ pub enum UiCommand {
     Quit,
 }
 
+impl UiCommand {
+    /// The window section this command asks for, if it asks for one (S4).
+    pub fn section(self) -> Option<UiSection> {
+        match self {
+            UiCommand::OpenTranscript => Some(UiSection::Transcript),
+            UiCommand::OpenHistory => Some(UiSection::History),
+            UiCommand::OpenSettings => Some(UiSection::Settings),
+            // Copy and quit work with or without a window.
+            UiCommand::Copy | UiCommand::Quit => None,
+        }
+    }
+}
+
 /// One line of the tray menu (S3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEntry {
@@ -134,6 +149,24 @@ pub fn shown_kind(kind: IconKind, since: Duration) -> IconKind {
 /// How many frames a kind animates; everything but `Working` is still.
 pub fn frame_count(kind: IconKind) -> usize {
     if kind == IconKind::Working { 4 } else { 1 }
+}
+
+/// How long the indicator thread may sleep before the icon has to change.
+///
+/// `None` means the icon is still and stays so until the next state update, so
+/// the thread blocks instead of waking every frame.
+pub fn next_wait(kind: IconKind, since: Duration) -> Option<Duration> {
+    match shown_kind(kind, since) {
+        IconKind::Working => Some(FRAME_INTERVAL),
+        IconKind::Ready => Some(READY_HOLD.saturating_sub(since)),
+        _ => None,
+    }
+}
+
+/// Whether a new state restarts the animation and the check timer: only a
+/// different icon does, so progress updates while transcribing keep cycling.
+pub fn restarts_clock(current: IconKind, next: IconKind) -> bool {
+    current != next
 }
 
 /// The frame shown after `elapsed`, advancing every [`FRAME_INTERVAL`].
@@ -435,10 +468,17 @@ fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<Tray
     let mut since = Instant::now();
     let mut sent: Option<(IconKind, usize)> = None;
     loop {
-        match updates.recv_timeout(FRAME_INTERVAL) {
+        let received = match next_wait(kind, since.elapsed()) {
+            Some(wait) => updates.recv_timeout(wait),
+            None => updates.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
             Ok(TrayUpdate::State(state)) => {
-                kind = icon_kind(&state);
-                since = Instant::now();
+                let next = icon_kind(&state);
+                if restarts_clock(kind, next) {
+                    kind = next;
+                    since = Instant::now();
+                }
                 let _ = handle.update(|tray| tray.set_state(state));
                 sent = None;
             }
@@ -491,6 +531,26 @@ enum TrayUpdate {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn idle_icons_sleep_until_the_next_update() {
+        use super::*;
+        assert_eq!(next_wait(IconKind::Idle, Duration::ZERO), None);
+        assert_eq!(next_wait(IconKind::Recording, Duration::from_secs(9)), None);
+        assert_eq!(next_wait(IconKind::Error, Duration::ZERO), None);
+        assert_eq!(next_wait(IconKind::Working, Duration::from_secs(2)), Some(FRAME_INTERVAL));
+        assert_eq!(next_wait(IconKind::Ready, Duration::from_secs(1)), Some(Duration::from_secs(2)));
+        assert_eq!(next_wait(IconKind::Ready, READY_HOLD), None);
+    }
+
+    #[test]
+    fn progress_updates_do_not_restart_the_animation() {
+        use super::*;
+        assert!(!restarts_clock(IconKind::Working, IconKind::Working));
+        assert!(restarts_clock(IconKind::Idle, IconKind::Working));
+        assert!(restarts_clock(IconKind::Working, IconKind::Ready));
+        assert!(restarts_clock(IconKind::Ready, IconKind::Recording));
+    }
+
     use super::*;
 
     use eco_core::UserError;
@@ -674,6 +734,19 @@ mod tests {
             assert_eq!(icon.height, size);
             assert_eq!(icon.data.len(), (size * size * 4) as usize);
         }
+    }
+
+    #[test]
+    fn ui_commands_name_the_section_they_open() {
+        assert_eq!(
+            UiCommand::OpenTranscript.section(),
+            Some(UiSection::Transcript)
+        );
+        assert_eq!(UiCommand::OpenHistory.section(), Some(UiSection::History));
+        assert_eq!(UiCommand::OpenSettings.section(), Some(UiSection::Settings));
+        // Copy and quit do not open a window.
+        assert_eq!(UiCommand::Copy.section(), None);
+        assert_eq!(UiCommand::Quit.section(), None);
     }
 
     #[test]

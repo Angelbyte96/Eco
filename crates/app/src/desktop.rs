@@ -47,7 +47,7 @@ pub fn desktop_entry(exec: &Path) -> String {
          Exec={}\n\
          Icon={APP_ID}\n\
          Terminal=false\n\
-         Categories=Utility;AudioVideo;\n\
+         Categories=Utility;\n\
          StartupWMClass={APP_ID}\n",
         exec_value(exec)
     )
@@ -134,7 +134,7 @@ mod tests {
         assert!(text.contains("\nExec=/opt/eco/bin/eco\n"), "{text}");
         assert!(text.contains("\nIcon=eco\n"), "{text}");
         assert!(text.contains("\nStartupWMClass=eco\n"), "{text}");
-        assert!(text.contains("\nCategories=Utility;AudioVideo;\n"), "{text}");
+        assert!(text.contains("\nCategories=Utility;\n"), "{text}");
         assert!(text.contains("\nTerminal=false\n"), "{text}");
     }
 
