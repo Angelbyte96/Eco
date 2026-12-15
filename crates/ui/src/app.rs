@@ -135,6 +135,9 @@ fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
             title: Some("Eco — Dictado".into()),
             ..Default::default()
         }),
+        // S8: GNOME Wayland draws no title bar for GPUI windows, so Eco asks for
+        // client-side decorations everywhere and draws its own close button.
+        window_decorations: Some(gpui::WindowDecorations::Client),
         // S6: the Wayland app_id must match the `eco.desktop` basename so GNOME
         // shows the neon icon in the window list.
         app_id: Some("eco".into()),
@@ -167,7 +170,7 @@ impl Shell {
         }
         let view = self.view.clone();
         view.update(cx, |view, cx| view.on_ui_command(command, cx));
-        if command.section().is_some() {
+        if command.presents_window() {
             self.present(cx).await;
         }
     }
@@ -419,6 +422,8 @@ impl DictationView {
             UiCommand::OpenTranscript => self.open_section(UiSection::Transcript, cx),
             UiCommand::OpenHistory => self.open_section(UiSection::History, cx),
             UiCommand::OpenSettings => self.open_section(UiSection::Settings, cx),
+            // S3: a double click keeps the selected section; `Shell` shows it.
+            UiCommand::OpenWindow => {}
             UiCommand::Copy => self.copy(cx),
             UiCommand::Quit => {
                 // Safety net: the driver answers a quit with DriverEvent::Stopped.
@@ -644,6 +649,26 @@ impl Render for DictationView {
     }
 }
 
+/// S8: the close button in the header. Closing only drops the window; Eco
+/// stays in the top bar (S5), exactly like Alt+F4.
+fn close_button() -> impl IntoElement {
+    div()
+        .id("cerrar-ventana")
+        .flex_none()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_color(rgb(0xb8b8b8))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff)))
+        // The header below would start a window move on this press.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, window, _| window.remove_window())
+        .child("✕")
+}
+
 impl DictationView {
     fn header(&self, view: &Presentation) -> impl IntoElement {
         let (dot, dot_color) = match view.tone {
@@ -658,6 +683,8 @@ impl DictationView {
             .flex_row()
             .items_center()
             .justify_between()
+            // S8: there is no title bar, so the header moves the window.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(
                 div()
                     .flex()
@@ -674,9 +701,17 @@ impl DictationView {
             )
             .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(0x8a8a8a))
-                    .child("Eco · dictado local"),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x8a8a8a))
+                            .child("Eco · dictado local"),
+                    )
+                    .child(close_button()),
             )
     }
 
@@ -1161,5 +1196,17 @@ mod tests {
     fn closing_the_window_quits_only_without_an_indicator() {
         assert_eq!(quit_mode(true), gpui::QuitMode::Explicit);
         assert_eq!(quit_mode(false), gpui::QuitMode::LastWindowClosed);
+    }
+
+    #[test]
+    fn the_window_draws_its_own_close_control() {
+        // S8: GNOME Wayland draws no title bar, so Eco asks for client-side
+        // decorations everywhere and draws the close button in its header.
+        let bounds = Bounds::new(gpui::point(px(0.), px(0.)), size(px(680.), px(760.)));
+        let options = window_options(bounds);
+        assert!(matches!(
+            options.window_decorations,
+            Some(gpui::WindowDecorations::Client)
+        ));
     }
 }

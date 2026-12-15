@@ -23,6 +23,10 @@ pub const FRAME_INTERVAL: Duration = Duration::from_millis(150);
 /// How long the green check stays before the icon goes back to rest (S2).
 pub const READY_HOLD: Duration = Duration::from_secs(3);
 
+/// Shortest time the moving icon stays before the green check, so a fast
+/// GPU transcription is still seen (S9). The text itself is not delayed.
+pub const WORKING_HOLD: Duration = Duration::from_millis(1200);
+
 /// Sizes offered to the host; GNOME picks the one that fits the panel.
 pub const ICON_SIZES: [i32; 5] = [16, 22, 24, 32, 48];
 
@@ -41,8 +45,9 @@ pub const ERROR_COLOR: &str = "#ff3b4e";
 const TRAY_SVG: &str = include_str!("../../../assets/eco-tray.svg");
 
 /// Inner bar of the capsule for each animation frame: `(y, height)` in the
-/// 64-unit viewBox. All four are centred on `y = 20`.
-const BAR_FRAMES: [(u32, u32); 4] = [(14, 12), (16, 8), (18, 4), (16, 8)];
+/// 64-unit viewBox. All four are centred on `y = 20`; the long first frame
+/// makes the pumping visible at panel size (S9).
+const BAR_FRAMES: [(u32, u32); 4] = [(10, 20), (14, 12), (18, 4), (14, 12)];
 
 /// First menu line while nothing is recording (S3).
 pub const START_LABEL: &str = "Grabar";
@@ -85,6 +90,8 @@ pub enum UiCommand {
     OpenTranscript,
     OpenHistory,
     OpenSettings,
+    /// Double click on the icon: open the window on the selected section (S3).
+    OpenWindow,
     Copy,
     Quit,
 }
@@ -96,9 +103,15 @@ impl UiCommand {
             UiCommand::OpenTranscript => Some(UiSection::Transcript),
             UiCommand::OpenHistory => Some(UiSection::History),
             UiCommand::OpenSettings => Some(UiSection::Settings),
-            // Copy and quit work with or without a window.
-            UiCommand::Copy | UiCommand::Quit => None,
+            // Copy and quit work with or without a window; a double click
+            // keeps whatever section is already selected.
+            UiCommand::OpenWindow | UiCommand::Copy | UiCommand::Quit => None,
         }
+    }
+
+    /// Whether this command shows the window (opening or focusing it).
+    pub fn presents_window(self) -> bool {
+        self == UiCommand::OpenWindow || self.section().is_some()
     }
 }
 
@@ -146,6 +159,12 @@ pub fn shown_kind(kind: IconKind, since: Duration) -> IconKind {
     }
 }
 
+/// Whether the moving icon has to stay a little longer before `next` (S9):
+/// only the green check waits, until `Working` was shown for [`WORKING_HOLD`].
+pub fn holds_working(current: IconKind, next: IconKind, working_for: Duration) -> bool {
+    current == IconKind::Working && next == IconKind::Ready && working_for < WORKING_HOLD
+}
+
 /// How many frames a kind animates; everything but `Working` is still.
 pub fn frame_count(kind: IconKind) -> usize {
     if kind == IconKind::Working { 4 } else { 1 }
@@ -180,16 +199,19 @@ pub fn frame_at(kind: IconKind, elapsed: Duration) -> usize {
 pub fn icon_svg(kind: IconKind, frame: usize) -> String {
     let frame = frame % frame_count(kind);
     let (bar_y, bar_height) = BAR_FRAMES[frame];
-    let (onda, check, dot) = match kind {
-        IconKind::Recording => (SHOWN, HIDDEN, SHOWN),
-        IconKind::Working => (SHOWN, HIDDEN, HIDDEN),
-        IconKind::Ready => (HIDDEN, SHOWN, HIDDEN),
-        IconKind::Idle | IconKind::Error => (SHOWN, HIDDEN, HIDDEN),
+    // S9: while transcribing only the capsule with its pumping bar is drawn,
+    // so it does not read as the resting glyph re-tinted.
+    let (onda, stand, check, dot) = match kind {
+        IconKind::Recording => (SHOWN, SHOWN, HIDDEN, SHOWN),
+        IconKind::Working => (SHOWN, HIDDEN, HIDDEN, HIDDEN),
+        IconKind::Ready => (HIDDEN, HIDDEN, SHOWN, HIDDEN),
+        IconKind::Idle | IconKind::Error => (SHOWN, SHOWN, HIDDEN, HIDDEN),
     };
     TRAY_SVG
         .replace("currentColor", kind.color())
         .replace("{{BAR}}", &format!("M32 {bar_y}v{bar_height}"))
         .replace("{{ONDA}}", onda)
+        .replace("{{STAND}}", stand)
         .replace("{{CHECK}}", check)
         .replace("{{DOT}}", dot)
 }
@@ -390,7 +412,7 @@ impl EcoTray {
     }
 
     /// The callback for one menu line; it only sends on the matching channel.
-    fn activate(&self, action: MenuAction) -> Box<dyn Fn(&mut Self) + Send> {
+    fn menu_callback(&self, action: MenuAction) -> Box<dyn Fn(&mut Self) + Send> {
         match action {
             MenuAction::Toggle => {
                 let commands = self.commands.clone();
@@ -431,15 +453,14 @@ impl ksni::Tray for EcoTray {
         self.images.frame(self.frame)
     }
 
-    /// Double click: start or stop the dictation (S3).
+    /// Double click: open the window (S3, L10); recording stays in the menu
+    /// and the shortcut.
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.commands.send(DriverCommand::Toggle);
+        let _ = self.ui.send(UiCommand::OpenWindow);
     }
 
-    /// Middle click: same as a double click (S3).
-    fn secondary_activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.commands.send(DriverCommand::Toggle);
-    }
+    /// Middle click: does nothing (S3, L10), so it never records by accident.
+    fn secondary_activate(&mut self, _x: i32, _y: i32) {}
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         menu_entries(&self.state)
@@ -453,7 +474,7 @@ impl ksni::Tray for EcoTray {
                 } => ksni::menu::StandardItem {
                     label: label.into(),
                     enabled,
-                    activate: self.activate(action),
+                    activate: self.menu_callback(action),
                     ..Default::default()
                 }
                 .into(),
@@ -467,6 +488,8 @@ fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<Tray
     let mut kind = IconKind::Idle;
     let mut since = Instant::now();
     let mut sent: Option<(IconKind, usize)> = None;
+    // A check waiting for the moving icon to be seen long enough (S9).
+    let mut pending: Option<IconKind> = None;
     loop {
         let received = match next_wait(kind, since.elapsed()) {
             Some(wait) => updates.recv_timeout(wait),
@@ -475,15 +498,27 @@ fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<Tray
         match received {
             Ok(TrayUpdate::State(state)) => {
                 let next = icon_kind(&state);
-                if restarts_clock(kind, next) {
-                    kind = next;
-                    since = Instant::now();
+                if holds_working(kind, next, since.elapsed()) {
+                    // S9: the check waits; the menu gets the text right away.
+                    pending = Some(next);
+                } else {
+                    pending = None;
+                    if restarts_clock(kind, next) {
+                        kind = next;
+                        since = Instant::now();
+                    }
                 }
                 let _ = handle.update(|tray| tray.set_state(state));
                 sent = None;
             }
             Ok(TrayUpdate::Stop) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(next) = pending.filter(|&next| !holds_working(kind, next, since.elapsed())) {
+                    pending = None;
+                    kind = next;
+                    since = Instant::now();
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => break,
         }
         let shown = shown_kind(kind, since.elapsed());
@@ -691,7 +726,7 @@ mod tests {
         let first = render_argb32(&icon_svg(IconKind::Working, 0), 64).expect("frame 0");
         let third = render_argb32(&icon_svg(IconKind::Working, 2), 64).expect("frame 2");
         let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
-        // Frame 0 draws the bar from y = 14 (with its round cap above), frame 2
+        // Frame 0 draws the bar from y = 10 (with its round cap above), frame 2
         // only from y = 18, so the top of the bar in frame 0 is empty in frame 2.
         assert!(alpha_at(&first, (32, 13)) > 200);
         assert_eq!(alpha_at(&third, (32, 13)), 0);
@@ -747,6 +782,74 @@ mod tests {
         // Copy and quit do not open a window.
         assert_eq!(UiCommand::Copy.section(), None);
         assert_eq!(UiCommand::Quit.section(), None);
+        // A double click opens the window on whatever section is selected.
+        assert_eq!(UiCommand::OpenWindow.section(), None);
+    }
+
+    #[test]
+    fn only_section_and_window_commands_present_the_window() {
+        assert!(UiCommand::OpenWindow.presents_window());
+        assert!(UiCommand::OpenTranscript.presents_window());
+        assert!(UiCommand::OpenHistory.presents_window());
+        assert!(UiCommand::OpenSettings.presents_window());
+        assert!(!UiCommand::Copy.presents_window());
+        assert!(!UiCommand::Quit.presents_window());
+    }
+
+    fn test_tray() -> (EcoTray, Receiver<DriverCommand>, Receiver<UiCommand>) {
+        let (commands, command_rx) = flume::unbounded();
+        let (ui, ui_rx) = flume::unbounded();
+        let tray = EcoTray {
+            state: DictationState::Idle,
+            kind: IconKind::Idle,
+            frame: 0,
+            images: Images::new(IconKind::Idle),
+            commands,
+            ui,
+        };
+        (tray, command_rx, ui_rx)
+    }
+
+    #[test]
+    fn double_click_opens_the_window_without_recording() {
+        use ksni::Tray;
+        let (mut tray, commands, ui) = test_tray();
+        Tray::activate(&mut tray, 0, 0);
+        assert_eq!(ui.try_recv().ok(), Some(UiCommand::OpenWindow));
+        assert!(commands.try_recv().is_err(), "el doble clic ya no graba");
+    }
+
+    #[test]
+    fn middle_click_does_nothing() {
+        use ksni::Tray;
+        let (mut tray, commands, ui) = test_tray();
+        Tray::secondary_activate(&mut tray, 0, 0);
+        assert!(commands.try_recv().is_err());
+        assert!(ui.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_check_waits_until_working_was_visible() {
+        // S9: a fast transcription still shows the moving icon for WORKING_HOLD.
+        assert!(holds_working(IconKind::Working, IconKind::Ready, Duration::from_millis(200)));
+        assert!(!holds_working(IconKind::Working, IconKind::Ready, WORKING_HOLD));
+        // Only the check waits: errors and a new recording show at once.
+        assert!(!holds_working(IconKind::Working, IconKind::Error, Duration::ZERO));
+        assert!(!holds_working(IconKind::Working, IconKind::Recording, Duration::ZERO));
+        assert!(!holds_working(IconKind::Idle, IconKind::Ready, Duration::ZERO));
+        assert!(WORKING_HOLD >= FRAME_INTERVAL * 6, "al menos un par de ciclos");
+    }
+
+    #[test]
+    fn working_looks_different_from_rest() {
+        // S9: the moving icon must not read as the gray glyph or the check
+        // re-tinted: it hides the stand and keeps only the pumping capsule.
+        let working = render_argb32(&icon_svg(IconKind::Working, 0), 64).expect("working");
+        let idle = render_argb32(&icon_svg(IconKind::Idle, 0), 64).expect("idle");
+        let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
+        let stand = (32, 52);
+        assert!(alpha_at(&idle, stand) > 200, "en reposo se ve el pie");
+        assert_eq!(alpha_at(&working, stand), 0, "transcribiendo no hay pie");
     }
 
     #[test]
