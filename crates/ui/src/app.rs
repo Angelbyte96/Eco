@@ -750,7 +750,11 @@ impl DictationView {
             .on_mouse_down(MouseButton::Left, |event, window, _cx| {
                 match title_bar_press(event.click_count) {
                     TitleBarPress::Move => window.start_window_move(),
-                    TitleBarPress::ToggleMaximize => window.zoom_window(),
+                    TitleBarPress::ToggleMaximize => {
+                        // Same as the maximize button, glyph refresh included.
+                        window.zoom_window();
+                        window.refresh();
+                    }
                 }
             })
             // Extra: the compositor's own window menu on a right click.
@@ -1324,7 +1328,7 @@ mod tests {
     #[test]
     fn the_window_requests_client_side_decorations() {
         // S8: GNOME Wayland draws no title bar, so Eco asks for client-side
-        // decorations everywhere and draws the close button in its header.
+        // decorations everywhere and draws its own top bar with the window buttons.
         let bounds = Bounds::new(gpui::point(px(0.), px(0.)), size(px(680.), px(760.)));
         let options = window_options(bounds);
         assert!(matches!(

@@ -47,7 +47,7 @@ pub const IDLE_COLOR: &str = "#c9ccd1";
 /// Recording colour: red with a dot (S2).
 pub const RECORDING_COLOR: &str = "#ff3b4e";
 /// Brand colour while the model or the transcription works (S2).
-pub const BRAND_COLOR: &str = "#39ffb0";
+pub const BRAND_COLOR: &str = "#3ee8ff";
 /// The check that celebrates a finished transcription (S2).
 pub const READY_COLOR: &str = "#3fb950";
 /// Errors use the same red as recording, without the dot (S2).
@@ -56,10 +56,9 @@ pub const ERROR_COLOR: &str = "#ff3b4e";
 /// The glyph, copied from `design/eco-logo/svg/03-onda-en-capsula-barra.svg`.
 const TRAY_SVG: &str = include_str!("../../../assets/eco-tray.svg");
 
-/// Inner bar of the capsule for each animation frame: `(y, height)` in the
-/// 64-unit viewBox. All four are centred on `y = 20`; the long first frame
-/// makes the pumping visible at panel size (S9).
-const BAR_FRAMES: [(u32, u32); 4] = [(10, 20), (14, 12), (18, 4), (14, 12)];
+/// Sound waves shown in each animation frame while transcribing, as
+/// `(inner, outer)` (S9, L15 «A · Ondas»): they radiate from the microphone.
+const WAVE_FRAMES: [(bool, bool); 4] = [(false, false), (true, false), (true, true), (false, true)];
 
 /// First menu line while nothing is recording (S3).
 pub const START_LABEL: &str = "Grabar";
@@ -319,20 +318,21 @@ fn first_of_kind(logged: Option<IconKind>, kind: IconKind) -> bool {
 /// The glyph for one frame, with `currentColor` re-tinted and the layers chosen.
 pub fn icon_svg(kind: IconKind, frame: usize) -> String {
     let frame = frame % frame_count(kind);
-    let (bar_y, bar_height) = BAR_FRAMES[frame];
-    // S9: while transcribing only the capsule with its pumping bar is drawn,
-    // so it does not read as the resting glyph re-tinted.
-    let (onda, stand, check, dot) = match kind {
-        IconKind::Recording => (SHOWN, SHOWN, HIDDEN, SHOWN),
-        IconKind::Working => (SHOWN, HIDDEN, HIDDEN, HIDDEN),
-        IconKind::Ready => (HIDDEN, HIDDEN, SHOWN, HIDDEN),
-        IconKind::Idle | IconKind::Error => (SHOWN, SHOWN, HIDDEN, HIDDEN),
+    // S9/L15: while transcribing the full green microphone sends sound waves
+    // to both sides; no other state draws them.
+    let (inner, outer) = if kind == IconKind::Working { WAVE_FRAMES[frame] } else { (false, false) };
+    let layer = |shown: bool| if shown { SHOWN } else { HIDDEN };
+    let (onda, check, dot) = match kind {
+        IconKind::Recording => (SHOWN, HIDDEN, SHOWN),
+        IconKind::Working => (SHOWN, HIDDEN, HIDDEN),
+        IconKind::Ready => (HIDDEN, SHOWN, HIDDEN),
+        IconKind::Idle | IconKind::Error => (SHOWN, HIDDEN, HIDDEN),
     };
     TRAY_SVG
         .replace("currentColor", kind.color())
-        .replace("{{BAR}}", &format!("M32 {bar_y}v{bar_height}"))
         .replace("{{ONDA}}", onda)
-        .replace("{{STAND}}", stand)
+        .replace("{{WAVE_IN}}", layer(inner))
+        .replace("{{WAVE_OUT}}", layer(outer))
         .replace("{{CHECK}}", check)
         .replace("{{DOT}}", dot)
 }
@@ -777,7 +777,9 @@ mod tests {
     fn colours_follow_the_state() {
         assert_eq!(IconKind::Idle.color(), "#c9ccd1");
         assert_eq!(IconKind::Recording.color(), "#ff3b4e");
-        assert_eq!(IconKind::Working.color(), "#39ffb0");
+        // L21: cyan end of the logo gradient, so working never reads as the
+        // green check (or as "listening").
+        assert_eq!(IconKind::Working.color(), "#3ee8ff");
         assert_eq!(IconKind::Ready.color(), "#3fb950");
         assert_eq!(IconKind::Error.color(), "#ff3b4e");
     }
@@ -849,17 +851,22 @@ mod tests {
     }
 
     #[test]
-    fn working_frames_move_the_inner_bar() {
-        let first = render_argb32(&icon_svg(IconKind::Working, 0), 64).expect("frame 0");
-        let third = render_argb32(&icon_svg(IconKind::Working, 2), 64).expect("frame 2");
+    fn working_waves_radiate_from_the_microphone() {
+        // S9/L15 «A · Ondas»: no waves, inner arcs, inner + outer, outer only.
         let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
-        // Frame 0 draws the bar from y = 10 (with its round cap above), frame 2
-        // only from y = 18, so the top of the bar in frame 0 is empty in frame 2.
-        assert!(alpha_at(&first, (32, 13)) > 200);
-        assert_eq!(alpha_at(&third, (32, 13)), 0);
-        assert!(alpha_at(&third, (32, 20)) > 200);
+        let inner = (12, 20);
+        let outer = (3, 20);
+        let frames: Vec<Vec<u8>> = (0..4)
+            .map(|frame| render_argb32(&icon_svg(IconKind::Working, frame), 64).expect("frame"))
+            .collect();
+        let seen = |frame: usize, at| alpha_at(&frames[frame], at) > 200;
+        assert!(!seen(0, inner) && !seen(0, outer), "frame 0 sin ondas");
+        assert!(seen(1, inner) && !seen(1, outer), "frame 1 onda interior");
+        assert!(seen(2, inner) && seen(2, outer), "frame 2 las dos ondas");
+        assert!(!seen(3, inner) && seen(3, outer), "frame 3 onda exterior");
+        // Mirrored on the right side.
+        assert!(seen(2, (64 - 1 - 12, 20)) && seen(2, (64 - 1 - 3, 20)));
     }
-
     #[test]
     fn argb32_keeps_opaque_pixels_in_network_order() {
         let argb = to_argb32(&[255, 0, 0, 255, 0, 255, 0, 255]);
@@ -968,17 +975,20 @@ mod tests {
     }
 
     #[test]
-    fn working_looks_different_from_rest() {
-        // S9: the moving icon must not read as the gray glyph or the check
-        // re-tinted: it hides the stand and keeps only the pumping capsule.
-        let working = render_argb32(&icon_svg(IconKind::Working, 0), 64).expect("working");
-        let idle = render_argb32(&icon_svg(IconKind::Idle, 0), 64).expect("idle");
+    fn working_is_the_full_green_microphone() {
+        // L14: "Lo del micrófono verde me gustaba" — the whole glyph, stand
+        // included, in the brand colour; waves never appear at rest.
         let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
         let stand = (32, 52);
-        assert!(alpha_at(&idle, stand) > 200, "en reposo se ve el pie");
-        assert_eq!(alpha_at(&working, stand), 0, "transcribiendo no hay pie");
+        for frame in 0..frame_count(IconKind::Working) {
+            let working = render_argb32(&icon_svg(IconKind::Working, frame), 64).expect("working");
+            assert!(alpha_at(&working, stand) > 200, "frame {frame} con pie");
+        }
+        let idle = render_argb32(&icon_svg(IconKind::Idle, 0), 64).expect("idle");
+        let recording = render_argb32(&icon_svg(IconKind::Recording, 0), 64).expect("recording");
+        assert_eq!(alpha_at(&idle, (3, 20)), 0, "en reposo no hay ondas");
+        assert_eq!(alpha_at(&recording, (12, 20)), 0, "grabando no hay ondas");
     }
-
     #[test]
     fn menu_starts_with_the_toggle_for_the_state() {
         assert_eq!(labels(&menu_entries(&DictationState::Idle))[0], "Grabar");
