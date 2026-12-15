@@ -150,7 +150,39 @@ La ventana muestra:
   una forma de reintentar o descargar.
 
 La ventana es la instancia única: escucha en el mismo socket que `eco serve` y `eco toggle-dictado`
-la abre si no hay ninguna. `eco serve` sigue disponible como alternativa headless.
+la abre si no hay ninguna. `eco serve` sigue disponible como alternativa headless. Con el dictado
+corriendo solo en la barra superior, el texto se revisa abriendo **Ver transcripción** desde el menú
+del indicador.
+
+## Indicador en la barra superior
+
+Eco vive en la barra superior de GNOME con el logo en neón; la ventana queda para revisar el texto,
+el historial y los ajustes. El indicador necesita la extensión **ubuntu-appindicators**
+(AppIndicator) de GNOME Shell habilitada (Ubuntu la trae activada). Sin ella el icono no aparece y
+Eco abre la ventana para que no quede invisible.
+
+El icono sigue el estado del dictado:
+
+| Estado | Icono |
+|---|---|
+| En reposo | glifo gris (`#c9ccd1`) |
+| Grabando (o reconectando el micrófono) | glifo rojo (`#ff3b4e`) con un punto |
+| Esperando el modelo / transcribiendo | glifo verde neón (`#39ffb0`) con la barra del micrófono animada (cuatro fotogramas cada 150 ms) |
+| Transcripción lista | check verde durante ~3 s y después vuelve al reposo |
+| Error | glifo rojo, sin punto |
+
+Menú (un clic izquierdo sobre el icono abre el menú; así funciona la extensión, el clic simple no
+puede grabar):
+
+- **Grabar** / **Detener**: primer ítem, la etiqueta sigue el estado. Queda deshabilitado mientras
+  transcribe (el dictado anterior todavía se está procesando).
+- **Ver transcripción**: abre la transcripción (deshabilitado si no hay texto).
+- **Copiar**: copia la transcripción (deshabilitado si no hay texto).
+- **Historial** y **Ajustes**: abren la ventana en esa sección.
+- **Salir**: cierra Eco por completo.
+
+Además, **doble clic** (Activate) y **clic central** (SecondaryActivate) empiezan o detienen el
+dictado, y el atajo (`eco toggle-dictado`) sigue funcionando aunque la ventana no esté abierta.
 
 ## Uso (CLI)
 

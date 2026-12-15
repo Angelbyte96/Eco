@@ -4,5 +4,6 @@ pub mod app;
 pub mod editor;
 pub mod platform;
 pub mod presenter;
+pub mod tray;
 
 pub use app::{UiChannels, run};

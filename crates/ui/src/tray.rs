@@ -1,0 +1,734 @@
+//! The top-bar indicator (S2/S3): a StatusNotifierItem drawn with Eco's glyph.
+//!
+//! Everything that can be decided without D-Bus is a pure function so it is
+//! unit-tested: the state → icon mapping, the animation frames, the menu model
+//! and the ARGB32 conversion. The ksni callbacks only send on channels: doing
+//! anything blocking there would freeze the menu GNOME Shell is drawing.
+
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use eco_core::{DictationState, DriverCommand};
+use flume::{Receiver, RecvTimeoutError, Sender};
+use ksni::blocking::TrayMethods;
+use resvg::{tiny_skia, usvg};
+use tracing::warn;
+
+/// How long each animation frame stays on screen while transcribing (S2).
+pub const FRAME_INTERVAL: Duration = Duration::from_millis(150);
+
+/// How long the green check stays before the icon goes back to rest (S2).
+pub const READY_HOLD: Duration = Duration::from_secs(3);
+
+/// Sizes offered to the host; GNOME picks the one that fits the panel.
+pub const ICON_SIZES: [i32; 5] = [16, 22, 24, 32, 48];
+
+/// Rest colour: a gray glyph (S2).
+pub const IDLE_COLOR: &str = "#c9ccd1";
+/// Recording colour: red with a dot (S2).
+pub const RECORDING_COLOR: &str = "#ff3b4e";
+/// Brand colour while the model or the transcription works (S2).
+pub const BRAND_COLOR: &str = "#39ffb0";
+/// The check that celebrates a finished transcription (S2).
+pub const READY_COLOR: &str = "#3fb950";
+/// Errors use the same red as recording, without the dot (S2).
+pub const ERROR_COLOR: &str = "#ff3b4e";
+
+/// The glyph, copied from `design/eco-logo/svg/03-onda-en-capsula-barra.svg`.
+const TRAY_SVG: &str = include_str!("../../../assets/eco-tray.svg");
+
+/// Inner bar of the capsule for each animation frame: `(y, height)` in the
+/// 64-unit viewBox. All four are centred on `y = 20`.
+const BAR_FRAMES: [(u32, u32); 4] = [(14, 12), (16, 8), (18, 4), (16, 8)];
+
+/// First menu line while nothing is recording (S3).
+pub const START_LABEL: &str = "Grabar";
+/// First menu line while a recording is running (S3).
+pub const STOP_LABEL: &str = "Detener";
+
+/// Hides one layer of the glyph, or leaves it visible when empty.
+const SHOWN: &str = "";
+const HIDDEN: &str = " display=\"none\"";
+
+
+/// What the top bar shows for a dictation state (S2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    Idle,
+    Recording,
+    Working,
+    Ready,
+    Error,
+}
+
+impl IconKind {
+    /// Tint applied to `currentColor` in the glyph.
+    pub fn color(self) -> &'static str {
+        match self {
+            IconKind::Idle => IDLE_COLOR,
+            IconKind::Recording | IconKind::Error => RECORDING_COLOR,
+            IconKind::Working => BRAND_COLOR,
+            IconKind::Ready => READY_COLOR,
+        }
+    }
+}
+
+/// Commands the tray sends to the GPUI main thread (T4).
+///
+/// The callbacks must never block, so the window is opened, focused or quit
+/// from the main thread that receives these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiCommand {
+    OpenTranscript,
+    OpenHistory,
+    OpenSettings,
+    Copy,
+    Quit,
+}
+
+/// One line of the tray menu (S3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuEntry {
+    Item {
+        label: &'static str,
+        enabled: bool,
+        action: MenuAction,
+    },
+    Separator,
+}
+
+/// What a menu line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    Toggle,
+    OpenTranscript,
+    Copy,
+    OpenHistory,
+    OpenSettings,
+    Quit,
+}
+
+/// The icon a dictation state maps to, before the "ready" check expires (S2).
+pub fn icon_kind(state: &DictationState) -> IconKind {
+    match state {
+        DictationState::Idle => IconKind::Idle,
+        DictationState::Recording | DictationState::Reconnecting => IconKind::Recording,
+        DictationState::WaitingForModel | DictationState::Transcribing { .. } => IconKind::Working,
+        DictationState::Ready { .. } => IconKind::Ready,
+        DictationState::Error { .. } => IconKind::Error,
+    }
+}
+
+/// The icon actually drawn: the green check lasts [`READY_HOLD`] and then rest.
+///
+/// The dictation state itself does not change: the text stays available in the
+/// menu while the icon goes back to the gray glyph (S2).
+pub fn shown_kind(kind: IconKind, since: Duration) -> IconKind {
+    match kind {
+        IconKind::Ready if since >= READY_HOLD => IconKind::Idle,
+        other => other,
+    }
+}
+
+/// How many frames a kind animates; everything but `Working` is still.
+pub fn frame_count(kind: IconKind) -> usize {
+    if kind == IconKind::Working { 4 } else { 1 }
+}
+
+/// The frame shown after `elapsed`, advancing every [`FRAME_INTERVAL`].
+pub fn frame_at(kind: IconKind, elapsed: Duration) -> usize {
+    let frames = frame_count(kind);
+    let step = FRAME_INTERVAL.as_millis().max(1);
+    ((elapsed.as_millis() / step) as usize) % frames
+}
+
+/// The glyph for one frame, with `currentColor` re-tinted and the layers chosen.
+pub fn icon_svg(kind: IconKind, frame: usize) -> String {
+    let frame = frame % frame_count(kind);
+    let (bar_y, bar_height) = BAR_FRAMES[frame];
+    let (onda, check, dot) = match kind {
+        IconKind::Recording => (SHOWN, HIDDEN, SHOWN),
+        IconKind::Working => (SHOWN, HIDDEN, HIDDEN),
+        IconKind::Ready => (HIDDEN, SHOWN, HIDDEN),
+        IconKind::Idle | IconKind::Error => (SHOWN, HIDDEN, HIDDEN),
+    };
+    TRAY_SVG
+        .replace("currentColor", kind.color())
+        .replace("{{BAR}}", &format!("M32 {bar_y}v{bar_height}"))
+        .replace("{{ONDA}}", onda)
+        .replace("{{CHECK}}", check)
+        .replace("{{DOT}}", dot)
+}
+
+/// Converts the premultiplied RGBA output of tiny-skia to ARGB32 network order.
+///
+/// The StatusNotifierItem spec orders the bytes as alpha, red, green, blue and
+/// the host does not un-premultiply, so the colour is recovered first.
+pub fn to_argb32(premultiplied_rgba: &[u8]) -> Vec<u8> {
+    let mut argb = Vec::with_capacity(premultiplied_rgba.len());
+    let (pixels, _) = premultiplied_rgba.as_chunks::<4>();
+    for pixel in pixels {
+        let alpha = pixel[3];
+        let colour = |channel: u8| -> u8 {
+            if alpha == 0 {
+                0
+            } else {
+                let scaled = u16::from(channel) * 255 + u16::from(alpha) / 2;
+                (scaled / u16::from(alpha)).min(255) as u8
+            }
+        };
+        argb.extend_from_slice(&[alpha, colour(pixel[0]), colour(pixel[1]), colour(pixel[2])]);
+    }
+    argb
+}
+
+/// Renders an SVG to `size` × `size` ARGB32 pixels; `None` if it cannot be parsed.
+pub fn render_argb32(svg: &str, size: i32) -> Option<Vec<u8>> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let side = size.max(1) as u32;
+    let source = tree.size();
+    if source.width() <= 0.0 || source.height() <= 0.0 {
+        return None;
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(side, side)?;
+    let transform = tiny_skia::Transform::from_scale(
+        side as f32 / source.width(),
+        side as f32 / source.height(),
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(to_argb32(pixmap.data()))
+}
+
+/// The pixmaps for one frame of `kind`, one per size in [`ICON_SIZES`].
+pub fn icon_pixmaps(kind: IconKind, frame: usize) -> Vec<ksni::Icon> {
+    let svg = icon_svg(kind, frame);
+    ICON_SIZES
+        .iter()
+        .filter_map(|&size| match render_argb32(&svg, size) {
+            Some(data) => Some(ksni::Icon {
+                width: size,
+                height: size,
+                data,
+            }),
+            None => {
+                warn!(?kind, size, "no se pudo dibujar el icono de la bandeja");
+                None
+            }
+        })
+        .collect()
+}
+
+/// The menu model for a dictation state (S3): never empty, first line toggles.
+pub fn menu_entries(state: &DictationState) -> Vec<MenuEntry> {
+    let recording = matches!(
+        state,
+        DictationState::Recording | DictationState::Reconnecting
+    );
+    // While the model loads or transcribes a new recording cannot start yet.
+    let busy = matches!(
+        state,
+        DictationState::WaitingForModel | DictationState::Transcribing { .. }
+    );
+    let has_text = matches!(state, DictationState::Ready { text } if !text.trim().is_empty());
+    vec![
+        MenuEntry::Item {
+            label: if recording { STOP_LABEL } else { START_LABEL },
+            enabled: !busy,
+            action: MenuAction::Toggle,
+        },
+        MenuEntry::Item {
+            label: "Ver transcripción",
+            enabled: has_text,
+            action: MenuAction::OpenTranscript,
+        },
+        MenuEntry::Item {
+            label: "Copiar",
+            enabled: has_text,
+            action: MenuAction::Copy,
+        },
+        MenuEntry::Item {
+            label: "Historial",
+            enabled: true,
+            action: MenuAction::OpenHistory,
+        },
+        MenuEntry::Item {
+            label: "Ajustes",
+            enabled: true,
+            action: MenuAction::OpenSettings,
+        },
+        MenuEntry::Separator,
+        MenuEntry::Item {
+            label: "Salir",
+            enabled: true,
+            action: MenuAction::Quit,
+        },
+    ]
+}
+
+/// Starts the indicator on its own thread (S2/S3).
+///
+/// Returns `None` when the desktop has no StatusNotifierItem watcher (for
+/// example the ubuntu-appindicators extension is disabled); the caller then
+/// keeps the window visible instead of leaving an invisible application.
+pub fn start(commands: Sender<DriverCommand>, ui: Sender<UiCommand>) -> Option<TrayHandle> {
+    let tray = EcoTray {
+        state: DictationState::Idle,
+        kind: IconKind::Idle,
+        frame: 0,
+        images: Images::new(IconKind::Idle),
+        commands,
+        ui,
+    };
+    // Registering the item talks to the session bus, so a failure is a warning
+    // and not a startup error: the shortcut has to keep working either way.
+    let handle = match tray.spawn() {
+        Ok(handle) => handle,
+        Err(err) => {
+            warn!(
+                error = %err,
+                "no se pudo crear el icono de la barra superior (¿está habilitada la extensión ubuntu-appindicators?)"
+            );
+            return None;
+        }
+    };
+    let (updates, update_rx) = flume::unbounded();
+    let thread = thread::Builder::new()
+        .name("eco-tray".into())
+        .spawn(move || run_indicator(handle, update_rx))
+        .map_err(|err| warn!(error = %err, "no se pudo iniciar el hilo de la bandeja"))
+        .ok()?;
+    Some(TrayHandle {
+        updates,
+        thread: Arc::new(Mutex::new(Some(thread))),
+    })
+}
+
+/// Renders one frame for each size, once per icon kind.
+struct Images {
+    kind: IconKind,
+    frames: Vec<Vec<ksni::Icon>>,
+}
+
+impl Images {
+    fn new(kind: IconKind) -> Self {
+        let frames = (0..frame_count(kind))
+            .map(|frame| icon_pixmaps(kind, frame))
+            .collect();
+        Self { kind, frames }
+    }
+
+    fn frame(&self, index: usize) -> Vec<ksni::Icon> {
+        let index = if self.frames.len() > 1 {
+            index % self.frames.len()
+        } else {
+            0
+        };
+        self.frames.get(index).cloned().unwrap_or_default()
+    }
+}
+
+/// The StatusNotifierItem itself.
+///
+/// The callbacks only send on channels: anything blocking would freeze the
+/// menu GNOME Shell is drawing (L6).
+struct EcoTray {
+    /// Real dictation state, used by the menu (the text stays reachable even
+    /// after the green check expires).
+    state: DictationState,
+    kind: IconKind,
+    frame: usize,
+    images: Images,
+    commands: Sender<DriverCommand>,
+    ui: Sender<UiCommand>,
+}
+
+impl EcoTray {
+    fn set_state(&mut self, state: DictationState) {
+        self.state = state;
+    }
+
+    fn set_icon(&mut self, kind: IconKind, frame: usize) {
+        if self.images.kind != kind {
+            self.images = Images::new(kind);
+        }
+        self.kind = kind;
+        self.frame = frame;
+    }
+
+    /// The callback for one menu line; it only sends on the matching channel.
+    fn activate(&self, action: MenuAction) -> Box<dyn Fn(&mut Self) + Send> {
+        match action {
+            MenuAction::Toggle => {
+                let commands = self.commands.clone();
+                Box::new(move |_tray: &mut Self| {
+                    let _ = commands.send(DriverCommand::Toggle);
+                })
+            }
+            other => {
+                let ui = self.ui.clone();
+                let command = match other {
+                    MenuAction::OpenTranscript => UiCommand::OpenTranscript,
+                    MenuAction::Copy => UiCommand::Copy,
+                    MenuAction::OpenHistory => UiCommand::OpenHistory,
+                    MenuAction::OpenSettings => UiCommand::OpenSettings,
+                    MenuAction::Quit => UiCommand::Quit,
+                    MenuAction::Toggle => UiCommand::Copy,
+                };
+                Box::new(move |_tray: &mut Self| {
+                    let _ = ui.send(command);
+                })
+            }
+        }
+    }
+}
+
+impl ksni::Tray for EcoTray {
+    fn id(&self) -> String {
+        "eco".into()
+    }
+
+    fn title(&self) -> String {
+        "Eco — dictado local".into()
+    }
+
+    /// Pixmaps only: a icon name would win over them in ubuntu-appindicators
+    /// (L6), and the themed icons cannot follow the dictation state.
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.images.frame(self.frame)
+    }
+
+    /// Double click: start or stop the dictation (S3).
+    fn activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.commands.send(DriverCommand::Toggle);
+    }
+
+    /// Middle click: same as a double click (S3).
+    fn secondary_activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.commands.send(DriverCommand::Toggle);
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        menu_entries(&self.state)
+            .into_iter()
+            .map(|entry| match entry {
+                MenuEntry::Separator => ksni::MenuItem::Separator,
+                MenuEntry::Item {
+                    label,
+                    enabled,
+                    action,
+                } => ksni::menu::StandardItem {
+                    label: label.into(),
+                    enabled,
+                    activate: self.activate(action),
+                    ..Default::default()
+                }
+                .into(),
+            })
+            .collect()
+    }
+}
+
+/// Drives the indicator: applies state changes and swaps animation frames.
+fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<TrayUpdate>) {
+    let mut kind = IconKind::Idle;
+    let mut since = Instant::now();
+    let mut sent: Option<(IconKind, usize)> = None;
+    loop {
+        match updates.recv_timeout(FRAME_INTERVAL) {
+            Ok(TrayUpdate::State(state)) => {
+                kind = icon_kind(&state);
+                since = Instant::now();
+                let _ = handle.update(|tray| tray.set_state(state));
+                sent = None;
+            }
+            Ok(TrayUpdate::Stop) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let shown = shown_kind(kind, since.elapsed());
+        let frame = frame_at(shown, since.elapsed());
+        if sent != Some((shown, frame)) {
+            let _ = handle.update(|tray| tray.set_icon(shown, frame));
+            sent = Some((shown, frame));
+        }
+    }
+    handle.shutdown().wait();
+}
+
+/// Handle used to update and stop the indicator.
+#[derive(Clone)]
+pub struct TrayHandle {
+    updates: Sender<TrayUpdate>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+impl TrayHandle {
+    /// Shows the icon for `state` (S2).
+    pub fn show(&self, state: &DictationState) {
+        let _ = self.updates.send(TrayUpdate::State(state.clone()));
+    }
+
+    /// Stops the indicator and waits for its thread («Salir», S5).
+    pub fn shutdown(&self) {
+        let _ = self.updates.send(TrayUpdate::Stop);
+        let thread = self
+            .thread
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What the tray thread receives.
+enum TrayUpdate {
+    State(DictationState),
+    Stop,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use eco_core::UserError;
+
+    fn ready(text: &str) -> DictationState {
+        DictationState::Ready {
+            text: text.to_string(),
+        }
+    }
+
+    fn labels(entries: &[MenuEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Item { label, .. } => (*label).to_string(),
+                MenuEntry::Separator => "---".to_string(),
+            })
+            .collect()
+    }
+
+    fn item(entries: &[MenuEntry], action: MenuAction) -> (String, bool) {
+        entries
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Item {
+                    label,
+                    enabled,
+                    action: found,
+                } if *found == action => Some(((*label).to_string(), *enabled)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("falta la acción {action:?}"))
+    }
+
+    #[test]
+    fn every_dictation_state_maps_to_its_icon() {
+        assert_eq!(icon_kind(&DictationState::Idle), IconKind::Idle);
+        assert_eq!(icon_kind(&DictationState::Recording), IconKind::Recording);
+        assert_eq!(
+            icon_kind(&DictationState::Reconnecting),
+            IconKind::Recording
+        );
+        assert_eq!(
+            icon_kind(&DictationState::WaitingForModel),
+            IconKind::Working
+        );
+        assert_eq!(
+            icon_kind(&DictationState::Transcribing { progress: 40 }),
+            IconKind::Working
+        );
+        assert_eq!(icon_kind(&ready("hola")), IconKind::Ready);
+        assert_eq!(
+            icon_kind(&DictationState::Error {
+                error: UserError::ModelMissing,
+                can_retry: false,
+            }),
+            IconKind::Error
+        );
+    }
+
+    #[test]
+    fn colours_follow_the_state() {
+        assert_eq!(IconKind::Idle.color(), "#c9ccd1");
+        assert_eq!(IconKind::Recording.color(), "#ff3b4e");
+        assert_eq!(IconKind::Working.color(), "#39ffb0");
+        assert_eq!(IconKind::Ready.color(), "#3fb950");
+        assert_eq!(IconKind::Error.color(), "#ff3b4e");
+    }
+
+    #[test]
+    fn the_ready_check_lasts_three_seconds_then_rest() {
+        assert_eq!(shown_kind(IconKind::Ready, Duration::ZERO), IconKind::Ready);
+        assert_eq!(
+            shown_kind(IconKind::Ready, Duration::from_millis(2999)),
+            IconKind::Ready
+        );
+        assert_eq!(
+            shown_kind(IconKind::Ready, READY_HOLD),
+            IconKind::Idle
+        );
+        // Only «ready» expires: recording and errors stay on screen.
+        assert_eq!(
+            shown_kind(IconKind::Recording, Duration::from_secs(60)),
+            IconKind::Recording
+        );
+        assert_eq!(
+            shown_kind(IconKind::Working, Duration::from_secs(60)),
+            IconKind::Working
+        );
+    }
+
+    #[test]
+    fn only_working_animates_four_frames() {
+        assert_eq!(frame_count(IconKind::Working), 4);
+        for kind in [
+            IconKind::Idle,
+            IconKind::Recording,
+            IconKind::Ready,
+            IconKind::Error,
+        ] {
+            assert_eq!(frame_count(kind), 1, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn frames_advance_every_150_ms_and_loop() {
+        let working = IconKind::Working;
+        assert_eq!(frame_at(working, Duration::ZERO), 0);
+        assert_eq!(frame_at(working, Duration::from_millis(149)), 0);
+        assert_eq!(frame_at(working, Duration::from_millis(150)), 1);
+        assert_eq!(frame_at(working, Duration::from_millis(300)), 2);
+        assert_eq!(frame_at(working, Duration::from_millis(450)), 3);
+        assert_eq!(frame_at(working, Duration::from_millis(600)), 0);
+        // A still icon never changes frame.
+        assert_eq!(frame_at(IconKind::Idle, Duration::from_secs(10)), 0);
+    }
+
+    #[test]
+    fn the_glyph_is_tinted_and_has_no_placeholders_left() {
+        let svg = icon_svg(IconKind::Recording, 0);
+        assert!(!svg.contains("currentColor"), "{svg}");
+        assert!(!svg.contains("{{"), "{svg}");
+        assert!(svg.contains(RECORDING_COLOR), "{svg}");
+    }
+
+    #[test]
+    fn recording_shows_the_dot_and_rest_does_not() {
+        let dot = (51, 13);
+        let recording = render_argb32(&icon_svg(IconKind::Recording, 0), 64).expect("recording");
+        let idle = render_argb32(&icon_svg(IconKind::Idle, 0), 64).expect("idle");
+        let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
+        assert!(alpha_at(&recording, dot) > 200, "el punto rojo se dibuja");
+        assert_eq!(alpha_at(&idle, dot), 0, "en reposo no hay punto");
+    }
+
+    #[test]
+    fn working_frames_move_the_inner_bar() {
+        let first = render_argb32(&icon_svg(IconKind::Working, 0), 64).expect("frame 0");
+        let third = render_argb32(&icon_svg(IconKind::Working, 2), 64).expect("frame 2");
+        let alpha_at = |argb: &[u8], (x, y): (usize, usize)| argb[(y * 64 + x) * 4];
+        // Frame 0 draws the bar from y = 14 (with its round cap above), frame 2
+        // only from y = 18, so the top of the bar in frame 0 is empty in frame 2.
+        assert!(alpha_at(&first, (32, 13)) > 200);
+        assert_eq!(alpha_at(&third, (32, 13)), 0);
+        assert!(alpha_at(&third, (32, 20)) > 200);
+    }
+
+    #[test]
+    fn argb32_keeps_opaque_pixels_in_network_order() {
+        let argb = to_argb32(&[255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(argb, vec![255, 255, 0, 0, 255, 0, 255, 0]);
+    }
+
+    #[test]
+    fn argb32_unpremultiplies_translucent_pixels() {
+        // tiny-skia multiplies every channel by the alpha: half-transparent white.
+        let argb = to_argb32(&[128, 128, 128, 128]);
+        assert_eq!(argb[0], 128);
+        assert!(argb[1] >= 254, "rojo sin premultiplicar: {argb:?}");
+        assert!(argb[2] >= 254, "verde sin premultiplicar: {argb:?}");
+        assert!(argb[3] >= 254, "azul sin premultiplicar: {argb:?}");
+        // A fully transparent pixel has no colour at all.
+        assert_eq!(to_argb32(&[10, 20, 30, 0]), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_half_transparent_svg_keeps_its_colour() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2"><rect width="2" height="2" fill="#ffffff" fill-opacity="0.5"/></svg>"##;
+        let argb = render_argb32(svg, 2).expect("render");
+        let pixel = &argb[0..4];
+        assert!((127..=128).contains(&pixel[0]), "{pixel:?}");
+        assert!(pixel[1] >= 254 && pixel[2] >= 254 && pixel[3] >= 254, "{pixel:?}");
+    }
+
+    #[test]
+    fn pixmaps_are_offered_in_every_size() {
+        let icons = icon_pixmaps(IconKind::Recording, 0);
+        assert_eq!(icons.len(), ICON_SIZES.len());
+        for (icon, size) in icons.iter().zip(ICON_SIZES) {
+            assert_eq!(icon.width, size);
+            assert_eq!(icon.height, size);
+            assert_eq!(icon.data.len(), (size * size * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn menu_starts_with_the_toggle_for_the_state() {
+        assert_eq!(labels(&menu_entries(&DictationState::Idle))[0], "Grabar");
+        assert_eq!(labels(&menu_entries(&DictationState::Recording))[0], "Detener");
+        assert_eq!(labels(&menu_entries(&DictationState::Reconnecting))[0], "Detener");
+        assert!(item(&menu_entries(&DictationState::Idle), MenuAction::Toggle).1);
+        assert!(item(&menu_entries(&DictationState::Recording), MenuAction::Toggle).1);
+        // Starting a recording while the model works would only be a notice.
+        for state in [
+            DictationState::WaitingForModel,
+            DictationState::Transcribing { progress: 10 },
+        ] {
+            assert_eq!(labels(&menu_entries(&state))[0], "Grabar");
+            assert!(!item(&menu_entries(&state), MenuAction::Toggle).1);
+        }
+    }
+
+    #[test]
+    fn menu_has_the_agreed_order_and_ends_with_quit() {
+        assert_eq!(
+            labels(&menu_entries(&ready("hola"))),
+            vec![
+                "Grabar",
+                "Ver transcripción",
+                "Copiar",
+                "Historial",
+                "Ajustes",
+                "---",
+                "Salir",
+            ]
+        );
+        assert_eq!(
+            menu_entries(&DictationState::Recording).last(),
+            Some(&MenuEntry::Item {
+                label: "Salir",
+                enabled: true,
+                action: MenuAction::Quit,
+            })
+        );
+    }
+
+    #[test]
+    fn copy_and_transcript_need_text() {
+        for state in [DictationState::Idle, DictationState::Recording, ready("  ")] {
+            let entries = menu_entries(&state);
+            assert!(!item(&entries, MenuAction::OpenTranscript).1);
+            assert!(!item(&entries, MenuAction::Copy).1);
+            // History and settings always open.
+            assert!(item(&entries, MenuAction::OpenHistory).1);
+            assert!(item(&entries, MenuAction::OpenSettings).1);
+        }
+        let entries = menu_entries(&ready("hola"));
+        assert!(item(&entries, MenuAction::OpenTranscript).1);
+        assert!(item(&entries, MenuAction::Copy).1);
+    }
+}
