@@ -15,6 +15,8 @@ use ksni::blocking::TrayMethods;
 use resvg::{tiny_skia, usvg};
 use tracing::warn;
 
+use crate::presenter::UiSection;
+
 /// How long each animation frame stays on screen while transcribing (S2).
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(150);
 
@@ -85,6 +87,19 @@ pub enum UiCommand {
     OpenSettings,
     Copy,
     Quit,
+}
+
+impl UiCommand {
+    /// The window section this command asks for, if it asks for one (S4).
+    pub fn section(self) -> Option<UiSection> {
+        match self {
+            UiCommand::OpenTranscript => Some(UiSection::Transcript),
+            UiCommand::OpenHistory => Some(UiSection::History),
+            UiCommand::OpenSettings => Some(UiSection::Settings),
+            // Copy and quit work with or without a window.
+            UiCommand::Copy | UiCommand::Quit => None,
+        }
+    }
 }
 
 /// One line of the tray menu (S3).
@@ -674,6 +689,19 @@ mod tests {
             assert_eq!(icon.height, size);
             assert_eq!(icon.data.len(), (size * size * 4) as usize);
         }
+    }
+
+    #[test]
+    fn ui_commands_name_the_section_they_open() {
+        assert_eq!(
+            UiCommand::OpenTranscript.section(),
+            Some(UiSection::Transcript)
+        );
+        assert_eq!(UiCommand::OpenHistory.section(), Some(UiSection::History));
+        assert_eq!(UiCommand::OpenSettings.section(), Some(UiSection::Settings));
+        // Copy and quit do not open a window.
+        assert_eq!(UiCommand::Copy.section(), None);
+        assert_eq!(UiCommand::Quit.section(), None);
     }
 
     #[test]

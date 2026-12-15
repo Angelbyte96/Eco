@@ -13,10 +13,10 @@ use eco_core::{DictationState, DriverCommand, DriverEvent, HistoryCleanup};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, Task, Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    App, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Task, Window, WindowBounds, WindowHandle, WindowOptions,
+    div, px, rgb, size,
 };
-use std::sync::Mutex;
 
 use tracing::{error, info, warn};
 
@@ -37,70 +37,164 @@ pub struct UiChannels {
     pub commands: Sender<DriverCommand>,
     /// Whether this build has CUDA support; decides if "Aceleración" is shown.
     pub cuda: bool,
-    /// Commands the tray sends to the main thread (S3/T4).
+    /// Commands the tray sends to the main thread (S3/S4).
     pub ui_commands: Receiver<UiCommand>,
     /// The top-bar indicator, when the desktop has one (`None` keeps the
     /// window visible instead of leaving an invisible application).
     pub tray: Option<TrayHandle>,
 }
 
-/// Opens the dictation window and blocks until it is closed.
-///
-/// Returns an error when the window cannot be opened: the application quits
-/// instead of lingering without a window while the caller still owns the IPC
-/// socket and the driver.
+/// The channels the window entity itself needs.
+struct ViewChannels {
+    events: Receiver<DriverEvent>,
+    commands: Sender<DriverCommand>,
+    cuda: bool,
+    tray: Option<TrayHandle>,
+}
+
 /// Height reserved for the timer and level meter or the progress bar.
 const ACTIVITY_HEIGHT: f32 = 44.;
 
+/// Runs Eco's interface until the user quits (S4/S5).
+///
+/// No window is opened at startup: only the top-bar indicator appears, and the
+/// window is created the first time a section is asked for. Closing it with
+/// the X only drops it, because the application quits explicitly
+/// (`QuitMode::Explicit`) when «Salir» or an IPC `quit` arrives.
 pub fn run(channels: UiChannels) -> anyhow::Result<()> {
-    let open_failure: Arc<Mutex<Option<String>>> = Arc::default();
-    let failure_slot = Arc::clone(&open_failure);
-    gpui_platform::application().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx, _window| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        // Tall enough for every settings row without scrolling (the body still
-        // scrolls if the microphone list wraps or the window is made smaller).
-        let bounds = Bounds::centered(None, size(px(680.), px(760.)), cx);
-        let load_commands = channels.commands.clone();
-        let opening = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Eco — Dictado".into()),
-                    ..Default::default()
-                }),
-                // S6: the Wayland app_id must match the `eco.desktop` basename so
-                // GNOME shows the neon icon in the window list.
-                app_id: Some("eco".into()),
-                ..Default::default()
-            },
-            |_window, cx| cx.new(|cx| DictationView::new(channels, cx)),
-        );
-        // S15: the model loads in the background once the window is on screen.
-        cx.spawn(async move |cx| match opening.await {
-            Ok(_) => {
-                let _ = load_commands.send(DriverCommand::StartModelLoad);
-            }
-            Err(err) => {
-                error!(%err, "no se pudo abrir la ventana de Eco");
-                if let Ok(mut slot) = failure_slot.lock() {
-                    *slot = Some(err.to_string());
+    let UiChannels {
+        events,
+        commands,
+        cuda,
+        ui_commands,
+        tray,
+    } = channels;
+    // S4: without a StatusNotifierItem Eco would be invisible, so the degraded
+    // case keeps the window on screen.
+    let start_hidden = tray.is_some();
+    gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            // S15: the models load in the background from startup, whether or
+            // not a window is ever opened (it used to wait for the window).
+            let _ = commands.send(DriverCommand::StartModelLoad);
+            // S4: the view outlives its window, so driver events keep updating
+            // the state (and the indicator) while the window is closed.
+            let view = cx.new(|cx| {
+                DictationView::new(
+                    ViewChannels {
+                        events,
+                        commands: commands.clone(),
+                        cuda,
+                        tray: tray.clone(),
+                    },
+                    cx,
+                )
+            });
+            let mut shell = Shell {
+                view,
+                window: None,
+                commands,
+                tray,
+                ui_commands,
+                start_hidden,
+            };
+            cx.spawn(async move |cx| {
+                if !shell.start_hidden {
+                    shell.present(cx).await;
                 }
-                cx.update(|cx| cx.quit());
+                while let Some(command) = shell.next_ui_command().await {
+                    shell.handle(command, cx).await;
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+    Ok(())
+}
+
+/// Options of the dictation window: size, title and the Wayland `app_id` (S6).
+fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Eco — Dictado".into()),
+            ..Default::default()
+        }),
+        // S6: the Wayland app_id must match the `eco.desktop` basename so GNOME
+        // shows the neon icon in the window list.
+        app_id: Some("eco".into()),
+        ..Default::default()
+    }
+}
+
+/// Main-thread state of the running application: the view, its window and the
+/// commands coming from the indicator.
+struct Shell {
+    view: Entity<DictationView>,
+    window: Option<WindowHandle<DictationView>>,
+    commands: Sender<DriverCommand>,
+    tray: Option<TrayHandle>,
+    ui_commands: Receiver<UiCommand>,
+    /// False only when there is no indicator to keep Eco reachable (S4).
+    start_hidden: bool,
+}
+
+impl Shell {
+    /// Waits for the next command from the tray menu (S3/S4).
+    async fn next_ui_command(&self) -> Option<UiCommand> {
+        self.ui_commands.recv_async().await.ok()
+    }
+
+    async fn handle(&mut self, command: UiCommand, cx: &mut AsyncApp) {
+        if command == UiCommand::Quit {
+            self.quit(cx);
+            return;
+        }
+        let view = self.view.clone();
+        view.update(cx, |view, cx| view.on_ui_command(command, cx));
+        if command.section().is_some() {
+            self.present(cx).await;
+        }
+    }
+
+    /// Opens the window on the section already selected in the view, or
+    /// focuses the open one; the view keeps its state, so reopening shows the
+    /// current dictation (S4/S5).
+    async fn present(&mut self, cx: &mut AsyncApp) {
+        if let Some(window) = self.window {
+            // The X may have closed it since the handle was stored.
+            let focused = window.update(cx, |_view, window, cx| {
+                cx.notify();
+                window.activate_window();
+            });
+            if focused.is_ok() {
+                return;
             }
-        })
-        .detach();
-        cx.activate(true);
-    });
-    let failure = open_failure.lock().ok().and_then(|mut slot| slot.take());
-    match failure {
-        Some(reason) => Err(anyhow::anyhow!("no se pudo abrir la ventana de Eco: {reason}")),
-        None => Ok(()),
+            self.window = None;
+        }
+        let view = self.view.clone();
+        let opening = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(680.), px(760.)), cx);
+            cx.open_window(window_options(bounds), move |_window, _cx| view.clone())
+        });
+        match opening.await {
+            Ok(window) => {
+                self.window = Some(window);
+                info!("ventana de Eco abierta");
+            }
+            Err(err) => error!(%err, "no se pudo abrir la ventana de Eco"),
+        }
+    }
+
+    /// S5: «Salir» stops the dictation, the indicator and the application.
+    fn quit(&mut self, cx: &mut AsyncApp) {
+        info!("«Salir» desde la bandeja");
+        let _ = self.commands.send(DriverCommand::Quit);
+        if let Some(tray) = self.tray.take() {
+            tray.shutdown();
+        }
+        cx.update(|cx| cx.quit());
     }
 }
 
@@ -121,11 +215,10 @@ struct DictationView {
     /// S2/S3: the top-bar indicator, kept in step with the dictation state.
     tray: Option<TrayHandle>,
     _events: Task<()>,
-    _ui_commands: Task<()>,
 }
 
 impl DictationView {
-    fn new(channels: UiChannels, cx: &mut Context<Self>) -> Self {
+    fn new(channels: ViewChannels, cx: &mut Context<Self>) -> Self {
         // Load the price list and the history in the background: these commands
         // are answered with events, so the first paint stays instant.
         let _ = channels.commands.send(DriverCommand::LoadDevices);
@@ -136,16 +229,6 @@ impl DictationView {
             while let Ok(event) = events.recv_async().await {
                 let updated = this.update(cx, |view, cx| view.on_event(event, cx));
                 if updated.is_err() {
-                    break;
-                }
-            }
-        });
-        // S3: the tray menu and its clicks arrive here, on the main thread.
-        let ui_commands = channels.ui_commands.clone();
-        let ui_task = cx.spawn(async move |this, cx| {
-            while let Ok(command) = ui_commands.recv_async().await {
-                let handled = this.update(cx, |view, cx| view.on_ui_command(command, cx));
-                if handled.is_err() {
                     break;
                 }
             }
@@ -162,7 +245,6 @@ impl DictationView {
             history_confirm_all: false,
             tray: channels.tray,
             _events: task,
-            _ui_commands: ui_task,
         }
     }
 
@@ -316,7 +398,8 @@ impl DictationView {
         cx.notify();
     }
 
-    /// S3/T4: a line of the tray menu or a click on the indicator.
+    /// S3/S4: a line of the tray menu. «Salir» is handled by [`Shell`], which
+    /// also stops the indicator and quits the application.
     fn on_ui_command(&mut self, command: UiCommand, cx: &mut Context<Self>) {
         match command {
             UiCommand::OpenTranscript => self.open_section(UiSection::Transcript, cx),
@@ -324,7 +407,7 @@ impl DictationView {
             UiCommand::OpenSettings => self.open_section(UiSection::Settings, cx),
             UiCommand::Copy => self.copy(cx),
             UiCommand::Quit => {
-                info!("«Salir» desde la bandeja");
+                // Safety net: the driver answers a quit with DriverEvent::Stopped.
                 self.save_current_edit(cx);
                 let _ = self.commands.send(DriverCommand::Quit);
             }

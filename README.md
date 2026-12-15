@@ -101,9 +101,14 @@ bloquear la ventana. Sin la feature `cuda` la fila no aparece y el modelo corre 
 ## Uso (ventana)
 
 ```bash
-eco                              # abre la ventana de dictado (igual que `eco ui`)
+eco                              # inicia Eco (igual que `eco ui`)
 eco ui
 ```
+
+Eco arranca **sin ventana**: solo aparece el icono en la barra superior (ver
+[Indicador en la barra superior](#indicador-en-la-barra-superior)). La ventana se abre desde el menú
+del icono (**Ver transcripción**, **Historial** o **Ajustes**) y se **oculta al cerrarla con la X**:
+Eco sigue en la barra y el atajo sigue funcionando. **Salir** en el menú lo cierra por completo.
 
 La ventana muestra:
 
@@ -183,6 +188,18 @@ puede grabar):
 
 Además, **doble clic** (Activate) y **clic central** (SecondaryActivate) empiezan o detienen el
 dictado, y el atajo (`eco toggle-dictado`) sigue funcionando aunque la ventana no esté abierta.
+
+### Ventana
+
+- Al arrancar solo se ve el icono: la ventana no se abre hasta que la pedís desde el menú.
+- Al cerrarla con la **X** solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
+  el próximo dictado se graba igual; para volver a verla usá el menú del icono, que la abre en la
+  sección que elijas (la transcripción, el historial o los ajustes) con el texto y el estado actual.
+- **Salir** en el menú (o `eco-ipc/1 quit` por el socket) termina Eco por completo: cierra la
+  grabación abierta, guarda lo grabado y apaga el indicador.
+- La ventana declara `app_id = "eco"` para que GNOME la asocie al lanzador `eco.desktop`
+  (`eco install-desktop`). Si la extensión de indicadores no está habilitada, Eco abre la ventana al
+  arrancar en lugar de quedar sin ninguna forma visible de usarlo.
 
 ## Uso (CLI)
 
@@ -363,6 +380,9 @@ Probalo a mano, en orden:
   (en GNOME, `gnome-shell` lo provee) y mirá `~/.local/share/eco/serve.log`.
 - **Copiar no funciona en Wayland**: es necesario el protocolo `wlr-data-control`, que GNOME y KDE
   ofrecen; la feature `wayland-data-control` de `arboard` ya viene activada en el repo.
+- **No aparece el icono en la barra superior**: habilitá la extensión **ubuntu-appindicators**
+  (AppIndicator) de GNOME Shell (`gnome-extensions enable ubuntu-appindicators@ubuntu.com`) y volvé
+  a abrir Eco. Sin ella Eco abre la ventana al arrancar, para que no quede invisible.
 - **No aparece la GPU en Ajustes**: compilaste sin `--features cuda` (o falta `nvidia-cuda-toolkit`);
   el binario normal es solo CPU.
 
