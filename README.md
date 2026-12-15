@@ -108,7 +108,7 @@ eco ui
 Eco arranca **sin ventana**: solo aparece el icono en la barra superior (ver
 [Indicador en la barra superior](#indicador-en-la-barra-superior)). La ventana se abre desde el menú
 del icono (**Ver transcripción**, **Historial** o **Ajustes**) o con **doble clic** sobre el icono, y
-se **oculta al cerrarla con la ✕** de su encabezado (o Alt+F4):
+se **oculta al cerrarla con la ✕** de su barra superior interna (o Alt+F4):
 Eco sigue en la barra y el atajo sigue funcionando. **Salir** en el menú lo cierra por completo.
 
 La ventana muestra:
@@ -193,8 +193,12 @@ central** no hace nada. El atajo (`eco toggle-dictado`) graba y detiene sin abri
 ### Ventana
 
 - Al arrancar solo se ve el icono: la ventana no se abre hasta que la pedís desde el menú.
-- No tiene barra de título del sistema (GNOME en Wayland no la dibuja): se arrastra desde el
-  encabezado y se cierra con la **✕** de la esquina superior derecha.
+- No tiene barra de título del sistema (GNOME en Wayland no la dibuja): Eco dibuja su propia
+  **barra superior interna**, del ancho de la ventana y pegada al borde de arriba, con «Eco · dictado
+  local» a la izquierda y tres botones a la derecha: **minimizar** (—), **maximizar/restaurar**
+  (▢ / ❐) y **cerrar** (✕, que se pone rojo al pasar el mouse).
+- Se arrastra desde cualquier punto de esa barra (también desde el encabezado del estado), y con el
+  botón derecho sobre ella se abre el menú de ventana del escritorio.
 - Al cerrarla con la **✕** (o Alt+F4) solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
   el próximo dictado se graba igual; para volver a verla usá el menú del icono, que la abre en la
   sección que elijas (la transcripción, el historial o los ajustes) con el texto y el estado actual.
