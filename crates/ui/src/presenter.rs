@@ -60,6 +60,15 @@ impl Presentation {
     }
 }
 
+/// A section the window can be opened directly on (S4: «Ver transcripción»,
+/// «Historial» and «Ajustes» in the tray menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSection {
+    Transcript,
+    History,
+    Settings,
+}
+
 /// State accumulated from driver events.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiState {
@@ -118,8 +127,30 @@ impl UiState {
             Panel::Settings => !self.settings_open,
             Panel::History => !self.history_open,
         };
-        self.settings_open = open && panel == Panel::Settings;
-        self.history_open = open && panel == Panel::History;
+        if open {
+            self.open_panel(panel);
+        } else {
+            self.settings_open = false;
+            self.history_open = false;
+        }
+    }
+
+    /// Opens `panel` and closes the other one; opening it twice keeps it open.
+    ///
+    /// The tray opens a section every time its line is clicked, so it must not
+    /// behave like the tab buttons (T4).
+    pub fn open_panel(&mut self, panel: Panel) {
+        self.settings_open = panel == Panel::Settings;
+        self.history_open = panel == Panel::History;
+    }
+
+    /// Opens the section the tray asked for (S4).
+    pub fn open_section(&mut self, section: UiSection) {
+        match section {
+            UiSection::Transcript => self.transcript_open = true,
+            UiSection::History => self.open_panel(Panel::History),
+            UiSection::Settings => self.open_panel(Panel::Settings),
+        }
     }
 }
 
@@ -912,6 +943,35 @@ mod tests {
         state.toggle_panel(Panel::History);
         state.toggle_panel(Panel::History);
         assert!(!state.settings_open && !state.history_open);
+    }
+
+    #[test]
+    fn opening_a_panel_twice_keeps_it_open() {
+        let mut state = UiState::default();
+        state.open_panel(Panel::History);
+        assert!(state.history_open && !state.settings_open);
+        // The tray can click «Historial» again: the window stays on that section.
+        state.open_panel(Panel::History);
+        assert!(state.history_open && !state.settings_open);
+        state.open_panel(Panel::Settings);
+        assert!(state.settings_open && !state.history_open);
+        state.open_panel(Panel::Settings);
+        assert!(state.settings_open && !state.history_open);
+    }
+
+    #[test]
+    fn open_section_opens_the_requested_section() {
+        let mut state = UiState::default();
+        state.open_section(UiSection::Transcript);
+        assert!(state.transcript_open);
+        assert!(!state.history_open && !state.settings_open);
+        state.open_section(UiSection::History);
+        assert!(state.history_open && !state.settings_open);
+        state.open_section(UiSection::Settings);
+        assert!(state.settings_open && !state.history_open);
+        // The transcript is not a tab: opening it does not close the others.
+        state.open_section(UiSection::Transcript);
+        assert!(state.transcript_open && state.settings_open);
     }
 
     #[test]

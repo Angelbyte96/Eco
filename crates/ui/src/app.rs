@@ -23,9 +23,10 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, HistoryDelete, Panel, Presentation, SettingsValue, Tone, UiState, history_view, present,
-    settings_view,
+    Action, HistoryDelete, Panel, Presentation, SettingsValue, Tone, UiState, UiSection,
+    history_view, present, settings_view,
 };
+use crate::tray::{TrayHandle, UiCommand};
 
 /// How long the button shows "Copiado ✓" (S9).
 const COPY_FEEDBACK: Duration = Duration::from_secs(2);
@@ -36,6 +37,11 @@ pub struct UiChannels {
     pub commands: Sender<DriverCommand>,
     /// Whether this build has CUDA support; decides if "Aceleración" is shown.
     pub cuda: bool,
+    /// Commands the tray sends to the main thread (S3/T4).
+    pub ui_commands: Receiver<UiCommand>,
+    /// The top-bar indicator, when the desktop has one (`None` keeps the
+    /// window visible instead of leaving an invisible application).
+    pub tray: Option<TrayHandle>,
 }
 
 /// Opens the dictation window and blocks until it is closed.
@@ -112,7 +118,10 @@ struct DictationView {
     copy_feedback: Option<Task<()>>,
     /// S4: first click on «Todo» arms the destructive button for a second click.
     history_confirm_all: bool,
+    /// S2/S3: the top-bar indicator, kept in step with the dictation state.
+    tray: Option<TrayHandle>,
     _events: Task<()>,
+    _ui_commands: Task<()>,
 }
 
 impl DictationView {
@@ -131,6 +140,16 @@ impl DictationView {
                 }
             }
         });
+        // S3: the tray menu and its clicks arrive here, on the main thread.
+        let ui_commands = channels.ui_commands.clone();
+        let ui_task = cx.spawn(async move |this, cx| {
+            while let Ok(command) = ui_commands.recv_async().await {
+                let handled = this.update(cx, |view, cx| view.on_ui_command(command, cx));
+                if handled.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             state: UiState::default(),
             editor,
@@ -141,13 +160,19 @@ impl DictationView {
             history_id: None,
             copy_feedback: None,
             history_confirm_all: false,
+            tray: channels.tray,
             _events: task,
+            _ui_commands: ui_task,
         }
     }
 
     fn on_event(&mut self, event: DriverEvent, cx: &mut Context<Self>) {
         match event {
             DriverEvent::State(state) => {
+                // S2: the icon follows every state change, with or without a window.
+                if let Some(tray) = &self.tray {
+                    tray.show(&state);
+                }
                 let leaves_ready = matches!(self.state.dictation, DictationState::Ready { .. });
                 let leaves_history = self.state.history_editing;
                 if (leaves_ready || leaves_history)
@@ -244,8 +269,7 @@ impl DictationView {
         self.history_confirm_all = false;
         self.state.toggle_panel(Panel::Settings);
         if self.state.settings_open {
-            let _ = self.commands.send(DriverCommand::LoadDevices);
-            let _ = self.commands.send(DriverCommand::LoadAudioUsage);
+            self.load_panel(Panel::Settings);
         }
         info!(open = self.state.settings_open, "panel de ajustes");
     }
@@ -255,9 +279,56 @@ impl DictationView {
         // Closing (or reopening) the panel cancels a pending «Todo» confirmation.
         self.history_confirm_all = false;
         if self.state.history_open {
-            let _ = self.commands.send(DriverCommand::LoadHistory);
+            self.load_panel(Panel::History);
         }
         info!(open = self.state.history_open, "panel de historial");
+    }
+
+    /// Asks the driver for the data a panel shows when it opens.
+    fn load_panel(&self, panel: Panel) {
+        match panel {
+            Panel::Settings => {
+                let _ = self.commands.send(DriverCommand::LoadDevices);
+                let _ = self.commands.send(DriverCommand::LoadAudioUsage);
+            }
+            Panel::History => {
+                let _ = self.commands.send(DriverCommand::LoadHistory);
+            }
+        }
+    }
+
+    /// S4: opens a section without toggling it, used by the tray menu.
+    fn open_section(&mut self, section: UiSection, cx: &mut Context<Self>) {
+        self.state.open_section(section);
+        // Opening a section cancels a pending «Todo» confirmation (S4).
+        self.history_confirm_all = false;
+        match section {
+            UiSection::Transcript => info!("la bandeja abrió la transcripción"),
+            UiSection::History => {
+                self.load_panel(Panel::History);
+                info!("la bandeja abrió el historial");
+            }
+            UiSection::Settings => {
+                self.load_panel(Panel::Settings);
+                info!("la bandeja abrió los ajustes");
+            }
+        }
+        cx.notify();
+    }
+
+    /// S3/T4: a line of the tray menu or a click on the indicator.
+    fn on_ui_command(&mut self, command: UiCommand, cx: &mut Context<Self>) {
+        match command {
+            UiCommand::OpenTranscript => self.open_section(UiSection::Transcript, cx),
+            UiCommand::OpenHistory => self.open_section(UiSection::History, cx),
+            UiCommand::OpenSettings => self.open_section(UiSection::Settings, cx),
+            UiCommand::Copy => self.copy(cx),
+            UiCommand::Quit => {
+                info!("«Salir» desde la bandeja");
+                self.save_current_edit(cx);
+                let _ = self.commands.send(DriverCommand::Quit);
+            }
+        }
     }
 
     /// S4: «Todo» needs a second click on the same button, because it would

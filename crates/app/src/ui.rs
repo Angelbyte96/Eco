@@ -7,6 +7,7 @@
 use anyhow::{Context, Result};
 use eco_core::{AppPaths, DriverCommand, DriverEvent, DriverMode};
 use eco_ipc::{Request, Server};
+use eco_ui::tray::{self, UiCommand};
 use tracing::{info, warn};
 
 use crate::driver;
@@ -34,11 +35,18 @@ pub fn run() -> Result<()> {
         .serve(move |request: Request| driver::ipc_dispatch(&handler_tx, request))
         .context("no se pudo iniciar el servidor IPC")?;
 
+    // S3: the top-bar indicator talks to the driver directly (Grabar/Detener)
+    // and to the window through `ui_commands` (sections, Copiar, Salir).
+    let (ui_commands_tx, ui_commands) = flume::unbounded::<UiCommand>();
+    let tray = tray::start(commands.clone(), ui_commands_tx);
+
     let outcome = eco_ui::run(eco_ui::UiChannels {
         events: event_rx,
         commands: commands.clone(),
         // S20: the Aceleración row only exists in CUDA builds.
         cuda: cfg!(feature = "cuda"),
+        ui_commands,
+        tray: tray.clone(),
     });
 
     // Close the window first, then stop the driver (it saves an open recording).
@@ -46,6 +54,9 @@ pub fn run() -> Result<()> {
     drop(server_handle);
     if driver_thread.join().is_err() {
         warn!("el hilo del dictado terminó con pánico");
+    }
+    if let Some(tray) = tray {
+        tray.shutdown();
     }
     outcome
 }
