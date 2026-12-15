@@ -107,7 +107,8 @@ eco ui
 
 Eco arranca **sin ventana**: solo aparece el icono en la barra superior (ver
 [Indicador en la barra superior](#indicador-en-la-barra-superior)). La ventana se abre desde el menú
-del icono (**Ver transcripción**, **Historial** o **Ajustes**) y se **oculta al cerrarla con la X**:
+del icono (**Ver transcripción**, **Historial** o **Ajustes**) o con **doble clic** sobre el icono, y
+se **oculta al cerrarla con la ✕** de su encabezado (o Alt+F4):
 Eco sigue en la barra y el atajo sigue funcionando. **Salir** en el menú lo cierra por completo.
 
 La ventana muestra:
@@ -172,7 +173,7 @@ El icono sigue el estado del dictado:
 |---|---|
 | En reposo | glifo gris (`#c9ccd1`) |
 | Grabando (o reconectando el micrófono) | glifo rojo (`#ff3b4e`) con un punto |
-| Esperando el modelo / transcribiendo | glifo verde neón (`#39ffb0`) con la barra del micrófono animada (cuatro fotogramas cada 150 ms) |
+| Esperando el modelo / transcribiendo | solo la cápsula en verde neón (`#39ffb0`), sin el pie del micrófono, con la barra interna animada (cuatro fotogramas cada 150 ms); se ve al menos 1,2 s aunque la transcripción termine antes (el texto no espera) |
 | Transcripción lista | check verde durante ~3 s y después vuelve al reposo |
 | Error | glifo rojo, sin punto |
 
@@ -186,13 +187,15 @@ puede grabar):
 - **Historial** y **Ajustes**: abren la ventana en esa sección.
 - **Salir**: cierra Eco por completo.
 
-Además, **doble clic** (Activate) y **clic central** (SecondaryActivate) empiezan o detienen el
-dictado, y el atajo (`eco toggle-dictado`) sigue funcionando aunque la ventana no esté abierta.
+Además, **doble clic** (Activate) abre la ventana en la sección que tenía seleccionada; el **clic
+central** no hace nada. El atajo (`eco toggle-dictado`) graba y detiene sin abrir la ventana.
 
 ### Ventana
 
 - Al arrancar solo se ve el icono: la ventana no se abre hasta que la pedís desde el menú.
-- Al cerrarla con la **X** solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
+- No tiene barra de título del sistema (GNOME en Wayland no la dibuja): se arrastra desde el
+  encabezado y se cierra con la **✕** de la esquina superior derecha.
+- Al cerrarla con la **✕** (o Alt+F4) solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
   el próximo dictado se graba igual; para volver a verla usá el menú del icono, que la abre en la
   sección que elijas (la transcripción, el historial o los ajustes) con el texto y el estado actual.
 - **Salir** en el menú (o `eco-ipc/1 quit` por el socket) termina Eco por completo: cierra la
