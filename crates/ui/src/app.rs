@@ -31,6 +31,10 @@ use crate::tray::{TrayHandle, UiCommand};
 /// How long the button shows "Copiado ✓" (S9).
 const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
+/// Height of the internal top bar and size of its three window controls (S8).
+const TITLE_BAR_HEIGHT: f32 = 38.;
+const TITLE_BAR_BUTTON_SIZE: f32 = 30.;
+
 /// Channels connecting the window with the dictation driver.
 pub struct UiChannels {
     pub events: Receiver<DriverEvent>,
@@ -567,28 +571,30 @@ impl DictationView {
 }
 
 impl Render for DictationView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = present(&self.state);
-        let mut root = div()
-            .id("eco-dictation")
-            .size_full()
+        // S8: the top bar is the first child and spans the full width flush with
+        // the top edge, so the padding lives in the content below it: no dead
+        // strip above the bar, and the bar itself is a drag target.
+        let mut content = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .gap_3()
-            .p_6()
-            .bg(rgb(0x1e1f22))
-            .text_color(rgb(0xe6e6e6))
-            .font_family("sans-serif")
+            .px_6()
+            .pb_6()
+            .pt_4()
             .child(self.header(&view));
 
         if let Some(error) = &view.error {
-            root = root.child(self.error_box(error));
+            content = content.child(self.error_box(error));
         }
         if view.download_visible {
-            root = root.child(self.model_box(&view));
+            content = content.child(self.model_box(&view));
         }
         if let Some(message) = &view.message {
-            root = root.child(
+            content = content.child(
                 div()
                     .text_sm()
                     .text_color(rgb(0xb8b8b8))
@@ -622,7 +628,7 @@ impl Render for DictationView {
         } else if let Some(progress) = view.progress {
             activity = activity.child(self.progress_bar(progress, rgb(0x8ab4f8)));
         }
-        root = root.child(activity).child(self.actions(&view, cx));
+        content = content.child(activity).child(self.actions(&view, cx));
 
         // Settings, history and transcript share the rest of the window and
         // scroll when they do not fit.
@@ -645,31 +651,162 @@ impl Render for DictationView {
             body = body.child(div().flex_none().child(self.transcript_panel(cx)));
         }
 
-        root.child(body)
+        let content = content.child(body);
+        // The bar is built last because its buttons borrow the context.
+        let top_bar = self.top_bar(window, cx);
+        div()
+            .id("eco-dictation")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x1e1f22))
+            .text_color(rgb(0xe6e6e6))
+            .font_family("sans-serif")
+            .child(top_bar)
+            .child(content)
     }
 }
 
-/// S8: the close button in the header. Closing only drops the window; Eco
-/// stays in the top bar (S5), exactly like Alt+F4.
-fn close_button() -> impl IntoElement {
-    div()
-        .id("cerrar-ventana")
-        .flex_none()
-        .size(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .text_color(rgb(0xb8b8b8))
-        .cursor_pointer()
-        .hover(|style| style.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff)))
-        // The header below would start a window move on this press.
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_up(MouseButton::Left, |_, window, _| window.remove_window())
-        .child("✕")
+/// The three window controls of Eco's own top bar (S8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleBarButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl TitleBarButton {
+    /// Drawn in this order, like the title bar of any other program (S8/L14).
+    const ALL: [Self; 3] = [Self::Minimize, Self::Maximize, Self::Close];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Minimize => "barra-minimizar",
+            Self::Maximize => "barra-maximizar",
+            Self::Close => "barra-cerrar",
+        }
+    }
+
+    /// Text glyph: the UI draws no icons. «Restaurar» shows while maximized.
+    fn glyph(self, maximized: bool) -> &'static str {
+        match self {
+            Self::Minimize => "—",
+            Self::Maximize if maximized => "❐",
+            Self::Maximize => "▢",
+            Self::Close => "✕",
+        }
+    }
+
+    /// Hover colours: only close turns red (#c42b1c), as the old ✕ did (S8).
+    fn hover_colors(self) -> (gpui::Rgba, gpui::Rgba) {
+        match self {
+            Self::Close => (rgb(0xc42b1c), rgb(0xffffff)),
+            _ => (rgb(0x33363b), rgb(0xe6e6e6)),
+        }
+    }
+}
+
+/// What a left press on the bar does (S8): the second click maximizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleBarPress {
+    Move,
+    ToggleMaximize,
+}
+
+fn title_bar_press(click_count: usize) -> TitleBarPress {
+    if click_count >= 2 {
+        TitleBarPress::ToggleMaximize
+    } else {
+        TitleBarPress::Move
+    }
 }
 
 impl DictationView {
+    /// S8: Eco draws its own title bar. GNOME on Wayland draws no system title
+    /// bar for a GPUI window (and `TitlebarOptions` is a no-op on Linux), so
+    /// this full-width strip is the window's only chrome: the label on the left
+    /// and minimize, maximize/restore and close on the right.
+    fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let maximized = window.is_maximized();
+        let mut controls = div().flex().flex_row().items_center().gap_1();
+        for button in TitleBarButton::ALL {
+            controls = controls.child(self.title_bar_button(button, maximized, cx));
+        }
+        div()
+            .id("barra-superior")
+            .flex_none()
+            .w_full()
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .bg(rgb(0x191a1d))
+            .border_b_1()
+            .border_color(rgb(0x2b2d31))
+            // S8/L14: anywhere outside the buttons drags the window. The move
+            // needs the press serial, so it starts inside the mouse-down event.
+            .on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                match title_bar_press(event.click_count) {
+                    TitleBarPress::Move => window.start_window_move(),
+                    TitleBarPress::ToggleMaximize => window.zoom_window(),
+                }
+            })
+            // Extra: the compositor's own window menu on a right click.
+            .on_mouse_down(MouseButton::Right, |event, window, _cx| {
+                window.show_window_menu(event.position);
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x8a8a8a))
+                    .child("Eco · dictado local"),
+            )
+            .child(controls)
+    }
+
+    /// One control of the bar (S8). The press stops here so the bar below never
+    /// starts a window move, and the action runs on release.
+    fn title_bar_button(
+        &self,
+        button: TitleBarButton,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (hover_background, hover_text) = button.hover_colors();
+        let element = div()
+            .id(button.id())
+            .flex_none()
+            .size(px(TITLE_BAR_BUTTON_SIZE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .text_color(rgb(0xb8b8b8))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_background).text_color(hover_text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button.glyph(maximized));
+        match button {
+            TitleBarButton::Minimize => {
+                element.on_mouse_up(MouseButton::Left, |_, window, _| window.minimize_window())
+            }
+            TitleBarButton::Maximize => element.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|_this, _: &MouseUpEvent, window, cx| {
+                    window.zoom_window();
+                    cx.notify();
+                }),
+            ),
+            // S5: closing only drops the window; Eco stays in the top bar and
+            // `Shell::present` reopens it from a menu section or a double click.
+            TitleBarButton::Close => {
+                element.on_mouse_up(MouseButton::Left, |_, window, _| window.remove_window())
+            }
+        }
+    }
+
     fn header(&self, view: &Presentation) -> impl IntoElement {
         let (dot, dot_color) = match view.tone {
             Tone::Idle => ("○", rgb(0x8a8a8a)),
@@ -683,7 +820,7 @@ impl DictationView {
             .flex_row()
             .items_center()
             .justify_between()
-            // S8: there is no title bar, so the header moves the window.
+            // S8: the status header stays draggable too, like the bar above it.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(
                 div()
@@ -698,20 +835,6 @@ impl DictationView {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(view.status.clone()),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x8a8a8a))
-                            .child("Eco · dictado local"),
-                    )
-                    .child(close_button()),
             )
     }
 
@@ -1199,7 +1322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_draws_its_own_close_control() {
+    fn the_window_requests_client_side_decorations() {
         // S8: GNOME Wayland draws no title bar, so Eco asks for client-side
         // decorations everywhere and draws the close button in its header.
         let bounds = Bounds::new(gpui::point(px(0.), px(0.)), size(px(680.), px(760.)));
@@ -1208,5 +1331,49 @@ mod tests {
             options.window_decorations,
             Some(gpui::WindowDecorations::Client)
         ));
+    }
+
+    #[test]
+    fn the_top_bar_offers_minimize_maximize_and_close_in_that_order() {
+        // S8 (L14): the three window controls sit in the bar in the usual order.
+        assert_eq!(
+            TitleBarButton::ALL,
+            [
+                TitleBarButton::Minimize,
+                TitleBarButton::Maximize,
+                TitleBarButton::Close
+            ]
+        );
+        let ids: Vec<&str> = TitleBarButton::ALL.iter().map(|button| button.id()).collect();
+        assert_eq!(ids, ["barra-minimizar", "barra-maximizar", "barra-cerrar"]);
+    }
+
+    #[test]
+    fn the_maximize_button_shows_a_restore_glyph_when_the_window_is_maximized() {
+        // S8: «restore» reads as a second, offset square next to the single one.
+        assert_eq!(TitleBarButton::Maximize.glyph(false), "▢");
+        assert_eq!(TitleBarButton::Maximize.glyph(true), "❐");
+        // The other two keep their glyph in both states.
+        assert_eq!(TitleBarButton::Minimize.glyph(false), "—");
+        assert_eq!(TitleBarButton::Minimize.glyph(true), "—");
+        assert_eq!(TitleBarButton::Close.glyph(false), "✕");
+        assert_eq!(TitleBarButton::Close.glyph(true), "✕");
+    }
+
+    #[test]
+    fn only_the_close_button_hovers_red() {
+        // S8: close turns red (#c42b1c) like the old ✕; the other two only lighten.
+        assert!(TitleBarButton::Close.hover_colors().0 == rgb(0xc42b1c));
+        assert!(TitleBarButton::Close.hover_colors().1 == rgb(0xffffff));
+        assert!(TitleBarButton::Minimize.hover_colors().0 == rgb(0x33363b));
+        assert!(TitleBarButton::Maximize.hover_colors().0 == rgb(0x33363b));
+    }
+
+    #[test]
+    fn a_single_press_on_the_top_bar_moves_the_window_and_a_double_click_maximizes_it() {
+        // S8 (L14): pressing anywhere in the bar outside the buttons drags it.
+        assert_eq!(title_bar_press(1), TitleBarPress::Move);
+        assert_eq!(title_bar_press(2), TitleBarPress::ToggleMaximize);
+        assert_eq!(title_bar_press(3), TitleBarPress::ToggleMaximize);
     }
 }
