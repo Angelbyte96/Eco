@@ -13,7 +13,7 @@ use eco_core::{DictationState, DriverCommand};
 use flume::{Receiver, RecvTimeoutError, Sender};
 use ksni::blocking::TrayMethods;
 use resvg::{tiny_skia, usvg};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::presenter::UiSection;
 
@@ -26,6 +26,18 @@ pub const READY_HOLD: Duration = Duration::from_secs(3);
 /// Shortest time the moving icon stays before the green check, so a fast
 /// GPU transcription is still seen (S9). The text itself is not delayed.
 pub const WORKING_HOLD: Duration = Duration::from_millis(1200);
+
+/// Quiet time the bar needs before a different icon is pushed (S10).
+///
+/// ubuntu-appindicators only re-reads `IconPixmap` when a `NewIcon` arrives, and
+/// a signal that lands while it is still reading is only remembered in a set the
+/// running pass already cleared (`if (this._signalsAccumulator) return;` and
+/// `_accumulatedProperties.clear()`, appIndicator.js:253-269), so the last signal
+/// of a burst is lost. A still icon pushed right behind the transcription frames
+/// never reached the bar, which is why the check was missing after long
+/// dictations (L14). Waiting for a quiet moment turns that push into a read the
+/// bar can finish.
+pub const QUIET_GAP: Duration = Duration::from_millis(350);
 
 /// Sizes offered to the host; GNOME picks the one that fits the panel.
 pub const ICON_SIZES: [i32; 5] = [16, 22, 24, 32, 48];
@@ -193,6 +205,115 @@ pub fn frame_at(kind: IconKind, elapsed: Duration) -> usize {
     let frames = frame_count(kind);
     let step = FRAME_INTERVAL.as_millis().max(1);
     ((elapsed.as_millis() / step) as usize) % frames
+}
+
+/// The indicator's timing without D-Bus: what to draw now and when to wake up.
+///
+/// The clock is injected (`Instant`) instead of read from the wall, so a whole
+/// dictation, progress updates included, is replayed in the tests (S10).
+#[derive(Debug)]
+pub struct IconClock {
+    /// Kind the driver asked for, before the working hold and the check (S9).
+    requested: IconKind,
+    /// When `requested` starts being shown. It lies in the future while a kind
+    /// change waits for the bar to be quiet (S10).
+    requested_at: Instant,
+    /// A check waiting for the moving icon to be seen long enough (S9).
+    pending: Option<IconKind>,
+    /// Last `(kind, frame)` pushed to the bar.
+    pushed: Option<(IconKind, usize)>,
+    /// When that push happened.
+    pushed_at: Option<Instant>,
+}
+
+impl IconClock {
+    /// Starts at rest: the item is registered with the rest glyph already.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            requested: IconKind::Idle,
+            requested_at: now,
+            pending: None,
+            pushed: None,
+            pushed_at: None,
+        }
+    }
+
+    /// Applies one dictation state. Only a different icon restarts the animation
+    /// and the check, so progress updates keep the frames cycling.
+    pub fn on_state(&mut self, next: IconKind, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.requested_at);
+        if holds_working(self.requested, next, elapsed) {
+            // S9: the check waits; the menu gets the text right away.
+            self.pending = Some(next);
+            return;
+        }
+        self.pending = None;
+        if restarts_clock(self.requested, next) {
+            self.requested = next;
+            self.requested_at = self.quiet_start(now);
+        }
+    }
+
+    /// The icon the bar should show now, once a deferred check is released.
+    pub fn tick(&mut self, now: Instant) -> (IconKind, usize) {
+        if let Some(next) = self.pending {
+            let elapsed = now.saturating_duration_since(self.requested_at);
+            if !holds_working(self.requested, next, elapsed) {
+                self.pending = None;
+                self.requested = next;
+                self.requested_at = self.quiet_start(now);
+            }
+        }
+        let elapsed = now.saturating_duration_since(self.requested_at);
+        let shown = shown_kind(self.requested, elapsed);
+        (shown, frame_at(shown, elapsed))
+    }
+
+    /// The update to push now, if any: a new frame, and for a different icon also
+    /// a bar that had [`QUIET_GAP`] to read the previous one (S10).
+    pub fn push(&mut self, now: Instant) -> Option<(IconKind, usize)> {
+        let next = self.tick(now);
+        if now < self.requested_at || self.pushed == Some(next) {
+            return None;
+        }
+        self.pushed = Some(next);
+        self.pushed_at = Some(now);
+        Some(next)
+    }
+
+    /// How long the driver may sleep; `None` blocks until the next update.
+    pub fn wait(&self, now: Instant) -> Option<Duration> {
+        let elapsed = now.saturating_duration_since(self.requested_at);
+        let mut wait = next_wait(self.requested, elapsed);
+        if now < self.requested_at {
+            // A kind change held back by the quiet gap has its own deadline.
+            wait = sooner(wait, self.requested_at.saturating_duration_since(now));
+        }
+        if self.pending.is_some() {
+            wait = sooner(wait, WORKING_HOLD.saturating_sub(elapsed));
+        }
+        wait
+    }
+
+    /// When a kind change may start being shown: never right behind a push, so
+    /// the bar is idle when the `NewIcon` for it arrives (S10).
+    fn quiet_start(&self, now: Instant) -> Instant {
+        match self.pushed_at {
+            Some(at) => (at + QUIET_GAP).max(now),
+            None => now,
+        }
+    }
+}
+
+/// The earlier of two optional waits.
+fn sooner(wait: Option<Duration>, after: Duration) -> Option<Duration> {
+    Some(wait.map_or(after, |current| current.min(after)))
+}
+
+/// Whether this push is the first of a new icon kind, so the log gets one line
+/// per shown icon and not one per animation frame (S10).
+fn first_of_kind(logged: Option<IconKind>, kind: IconKind) -> bool {
+    logged != Some(kind)
 }
 
 /// The glyph for one frame, with `currentColor` re-tinted and the layers chosen.
@@ -484,51 +605,57 @@ impl ksni::Tray for EcoTray {
 }
 
 /// Drives the indicator: applies state changes and swaps animation frames.
+///
+/// All the timing lives in [`IconClock`]; this thread only forwards its decisions
+/// to ksni.
 fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<TrayUpdate>) {
-    let mut kind = IconKind::Idle;
-    let mut since = Instant::now();
-    let mut sent: Option<(IconKind, usize)> = None;
-    // A check waiting for the moving icon to be seen long enough (S9).
-    let mut pending: Option<IconKind> = None;
+    let mut clock = IconClock::new(Instant::now());
+    // Only for the log line: one entry per shown icon, not per animation frame.
+    let mut logged: Option<IconKind> = None;
     loop {
-        let received = match next_wait(kind, since.elapsed()) {
+        let received = match clock.wait(Instant::now()) {
             Some(wait) => updates.recv_timeout(wait),
             None => updates.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match received {
-            Ok(TrayUpdate::State(state)) => {
-                let next = icon_kind(&state);
-                if holds_working(kind, next, since.elapsed()) {
-                    // S9: the check waits; the menu gets the text right away.
-                    pending = Some(next);
-                } else {
-                    pending = None;
-                    if restarts_clock(kind, next) {
-                        kind = next;
-                        since = Instant::now();
+            Ok(TrayUpdate::State(next)) => {
+                clock.on_state(icon_kind(&next), Instant::now());
+                // One update per change: the menu and the icon travel together,
+                // and the icon only when the clock says the bar is ready for it
+                // (S10). The menu never waits, so the text stays reachable (S9).
+                match clock.push(Instant::now()) {
+                    Some((kind, frame)) => {
+                        let _ = handle.update(move |tray| {
+                            tray.set_state(next);
+                            tray.set_icon(kind, frame);
+                        });
+                        logged = log_icon(logged, kind);
+                    }
+                    None => {
+                        let _ = handle.update(move |tray| tray.set_state(next));
                     }
                 }
-                let _ = handle.update(|tray| tray.set_state(state));
-                sent = None;
             }
             Ok(TrayUpdate::Stop) => break,
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(next) = pending.filter(|&next| !holds_working(kind, next, since.elapsed())) {
-                    pending = None;
-                    kind = next;
-                    since = Instant::now();
+                if let Some((kind, frame)) = clock.push(Instant::now()) {
+                    let _ = handle.update(move |tray| tray.set_icon(kind, frame));
+                    logged = log_icon(logged, kind);
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        let shown = shown_kind(kind, since.elapsed());
-        let frame = frame_at(shown, since.elapsed());
-        if sent != Some((shown, frame)) {
-            let _ = handle.update(|tray| tray.set_icon(shown, frame));
-            sent = Some((shown, frame));
-        }
     }
     handle.shutdown().wait();
+}
+
+/// Writes one line per shown icon kind, so a missing check is diagnosable from
+/// `serve.log` (S10).
+fn log_icon(logged: Option<IconKind>, kind: IconKind) -> Option<IconKind> {
+    if first_of_kind(logged, kind) {
+        info!(kind = ?kind, "icono de la barra");
+    }
+    Some(kind)
 }
 
 /// Handle used to update and stop the indicator.
@@ -906,5 +1033,309 @@ mod tests {
         let entries = menu_entries(&ready("hola"));
         assert!(item(&entries, MenuAction::OpenTranscript).1);
         assert!(item(&entries, MenuAction::Copy).1);
+    }
+
+    /// Replays a dictation through the clock the way `run_indicator` drives it:
+    /// state updates, the wake-ups the thread asks for and every icon push.
+    struct Replay {
+        base: Instant,
+        now: Instant,
+        clock: IconClock,
+        /// `(when, kind, frame)` of each push, relative to the start.
+        pushes: Vec<(Duration, IconKind, usize)>,
+    }
+
+    impl Replay {
+        fn new() -> Self {
+            let base = Instant::now();
+            Self {
+                base,
+                now: base,
+                clock: IconClock::new(base),
+                pushes: Vec::new(),
+            }
+        }
+
+        /// Time since the start of the replay.
+        fn at(&self) -> Duration {
+            self.now.saturating_duration_since(self.base)
+        }
+
+        /// The icon the bar was last told to draw at `when`, if it was told.
+        fn kind_at(&self, when: Duration) -> Option<IconKind> {
+            self.pushes
+                .iter()
+                .rev()
+                .find(|(at, _, _)| *at <= when)
+                .map(|(_, kind, _)| *kind)
+        }
+
+        /// A driver state update, followed by the push it allows.
+        fn state(&mut self, state: DictationState) {
+            self.clock.on_state(icon_kind(&state), self.now);
+            self.push();
+        }
+
+        /// Runs the thread's loop for `span`, honouring the waits it asks for.
+        fn run_for(&mut self, span: Duration) {
+            let end = self.now + span;
+            for _ in 0..10_000 {
+                let Some(wait) = self.clock.wait(self.now) else {
+                    break;
+                };
+                let next = self.now + wait;
+                if next > end {
+                    break;
+                }
+                self.now = next;
+                self.push();
+            }
+            self.now = end;
+            self.push();
+        }
+
+        fn push(&mut self) {
+            if let Some((kind, frame)) = self.clock.push(self.now) {
+                self.pushes.push((self.at(), kind, frame));
+            }
+        }
+
+        /// The frames of one kind, in the order they were pushed.
+        fn frames_of(&self, kind: IconKind) -> Vec<(Duration, usize)> {
+            self.pushes
+                .iter()
+                .filter(|(_, pushed, _)| *pushed == kind)
+                .map(|(at, _, frame)| (*at, *frame))
+                .collect()
+        }
+    }
+
+    /// The dictation of L14: 146 s of audio and 5.28 s of transcription, with a
+    /// progress update every ~100 ms while the GPU works.
+    fn long_transcription() -> Replay {
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(5));
+        replay.state(DictationState::WaitingForModel);
+        for progress in 1..=53u8 {
+            replay.run_for(Duration::from_millis(100));
+            replay.state(DictationState::Transcribing { progress });
+        }
+        replay
+    }
+
+    #[test]
+    fn a_long_transcription_ends_with_the_check_for_three_seconds() {
+        // S10 (L14): the check shows after every dictation, however long it was,
+        // instead of jumping from the moving icon back to the gray glyph.
+        let mut replay = long_transcription();
+        let ready_at = replay.at();
+        replay.state(ready("hola"));
+        replay.run_for(Duration::from_secs(5));
+
+        // The check is on screen right after the transcription (at most one
+        // quiet gap later) and stays for just under three seconds.
+        assert_eq!(
+            replay.kind_at(ready_at + QUIET_GAP),
+            Some(IconKind::Ready),
+            "el check no se ve tras una transcripción larga"
+        );
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_millis(2900)),
+            Some(IconKind::Ready)
+        );
+        // Then the gray glyph comes back.
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_secs(4)),
+            Some(IconKind::Idle)
+        );
+        // And the moving icon was really moving before the check.
+        let frames: Vec<usize> = replay
+            .frames_of(IconKind::Working)
+            .into_iter()
+            .map(|(_, frame)| frame)
+            .collect();
+        assert!(frames.len() > 8, "frames: {frames:?}");
+        assert!(frames.contains(&0) && frames.contains(&3), "frames: {frames:?}");
+    }
+
+    #[test]
+    fn a_short_transcription_shows_the_moving_icon_before_the_check() {
+        // S9: a fast transcription still shows the moving icon for WORKING_HOLD,
+        // and only then the check.
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(2));
+        let working_at = replay.at();
+        replay.state(DictationState::WaitingForModel);
+        replay.run_for(Duration::from_millis(300));
+        replay.state(DictationState::Transcribing { progress: 60 });
+        let ready_at = replay.at();
+        replay.state(ready("hola"));
+        replay.run_for(Duration::from_secs(6));
+
+        assert_eq!(
+            replay.kind_at(working_at + Duration::from_millis(1100)),
+            Some(IconKind::Working)
+        );
+        assert_eq!(
+            replay.kind_at(working_at + WORKING_HOLD + QUIET_GAP + Duration::from_millis(100)),
+            Some(IconKind::Ready)
+        );
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_secs(5)),
+            Some(IconKind::Idle)
+        );
+    }
+
+    #[test]
+    fn the_model_load_and_the_transcription_share_one_animation() {
+        // S2: waiting for the model and transcribing look the same, and progress
+        // updates keep the animation cycling instead of restarting it.
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(1));
+        let working_at = replay.at();
+        replay.state(DictationState::WaitingForModel);
+        replay.run_for(Duration::from_millis(400));
+        replay.state(DictationState::Transcribing { progress: 1 });
+        replay.run_for(Duration::from_millis(150));
+        replay.state(DictationState::Transcribing { progress: 2 });
+        replay.run_for(Duration::from_millis(1500));
+
+        let frames = replay.frames_of(IconKind::Working);
+        // The animation starts with the moving icon and keeps cycling through the
+        // progress updates instead of jumping back to the first frame.
+        assert_eq!(
+            frames.first().map(|(at, _)| *at),
+            Some(working_at),
+            "el icono en movimiento no aparece al instante"
+        );
+        assert_eq!(
+            frames.iter().take(5).map(|(_, frame)| *frame).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 0],
+            "la actualización de progreso reinició la animación"
+        );
+
+        // And the check follows once the transcription is done.
+        let ready_at = replay.at();
+        replay.state(ready("hola"));
+        replay.run_for(Duration::from_secs(4));
+        assert_eq!(
+            replay.kind_at(ready_at + QUIET_GAP),
+            Some(IconKind::Ready)
+        );
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_secs(4)),
+            Some(IconKind::Idle)
+        );
+    }
+
+    #[test]
+    fn a_new_recording_does_not_wait_for_the_check() {
+        // S2: only the check waits; a new recording replaces the icon at once.
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(1));
+        replay.state(DictationState::WaitingForModel);
+        replay.run_for(Duration::from_secs(2));
+        let ready_at = replay.at();
+        replay.state(ready("hola"));
+        replay.run_for(Duration::from_millis(500));
+        let recording_at = replay.at();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(1));
+
+        assert_eq!(
+            replay.kind_at(recording_at + QUIET_GAP),
+            Some(IconKind::Recording)
+        );
+        // The check never comes back once the new recording started.
+        assert!(
+            replay
+                .pushes
+                .iter()
+                .filter(|(at, _, _)| *at >= recording_at)
+                .all(|(_, kind, _)| *kind == IconKind::Recording),
+            "pushes: {:?}",
+            replay.pushes
+        );
+        assert!(ready_at < recording_at);
+    }
+
+    #[test]
+    fn a_repeated_ready_does_not_cut_the_check_short() {
+        // The driver may report the same state again; the check keeps its time.
+        let mut replay = Replay::new();
+        replay.state(DictationState::Recording);
+        replay.run_for(Duration::from_secs(1));
+        replay.state(DictationState::WaitingForModel);
+        replay.run_for(Duration::from_secs(2));
+        let ready_at = replay.at();
+        replay.state(ready("hola"));
+        replay.run_for(Duration::from_secs(2));
+        replay.state(ready("hola"));
+        replay.run_for(Duration::from_secs(3));
+
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_millis(2900)),
+            Some(IconKind::Ready),
+            "el segundo «ready» recortó el check"
+        );
+        assert_eq!(
+            replay.kind_at(ready_at + Duration::from_millis(3400)),
+            Some(IconKind::Idle)
+        );
+    }
+
+    #[test]
+    fn the_check_waits_for_a_quiet_bar() {
+        // S10 (L14): ubuntu-appindicators only re-reads the pixmap when a NewIcon
+        // arrives and merges the ones that arrive while it is still reading, so
+        // the last signal of a burst is lost. A still icon pushed right behind
+        // the animation frames never reached the bar: the check has to wait for
+        // a quiet moment.
+        let mut replay = long_transcription();
+        let ready_at = replay.at();
+        replay.state(ready("hola"));
+        // The thread wakes up when the bar has been quiet long enough.
+        replay.run_for(QUIET_GAP);
+
+        let pushed_at = replay.pushes.last().map(|(at, kind, _)| (*at, *kind));
+        assert_eq!(pushed_at.map(|(_, kind)| kind), Some(IconKind::Ready));
+        let pushed_at = replay
+            .pushes
+            .last()
+            .map(|(at, _, _)| *at)
+            .filter(|at| *at >= ready_at);
+        let last_frame = replay
+            .pushes
+            .iter()
+            .rev()
+            .find(|(_, kind, _)| *kind == IconKind::Working)
+            .map(|(at, _, _)| *at);
+
+        // The check does not ride on the last animation frame: the bar needs a
+        // real pause to read it (its own minimum, so a zero gap cannot make this
+        // assertion vacuous).
+        let quiet_enough = Duration::from_millis(300);
+        assert!(
+            matches!((pushed_at, last_frame), (Some(pushed), Some(frame)) if pushed.saturating_sub(frame) >= quiet_enough),
+            "el check se empujó en {pushed_at:?}, el último frame en {last_frame:?}"
+        );
+        // ...and does not wait longer than the quiet gap.
+        assert!(
+            pushed_at.is_some_and(|at| at <= ready_at + QUIET_GAP),
+            "el check se empujó en {pushed_at:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_new_icon_kind_is_logged() {
+        // S10: one line per shown icon, not one per animation frame.
+        assert!(first_of_kind(None, IconKind::Idle));
+        assert!(!first_of_kind(Some(IconKind::Working), IconKind::Working));
+        assert!(first_of_kind(Some(IconKind::Working), IconKind::Ready));
+        assert!(first_of_kind(Some(IconKind::Ready), IconKind::Idle));
     }
 }

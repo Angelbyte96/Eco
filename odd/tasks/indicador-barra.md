@@ -27,8 +27,8 @@ the main window is only opened for reviewing text, history and settings. Branch 
 - [x] T7 S3 S9 S7 — Double click opens the window, middle click does nothing, transcribing icon visible — inline — commit: 94a177f
 - [x] T8 S8 S7 — Close control in the window — inline — commit: 94a177f
 - [x] T9 — User manual re-test (L10 points 2, 4, 6, 8) — user — commit: n/a (results L14)
-- [x] T10 S8 S7 — Internal top bar: drag + minimize/maximize/close — worker — commit: (see L16)
-- [ ] T11 S10 — Icon clock as a tested state machine, log shown-icon changes, find/fix the missing check — worker — commit:
+- [x] T10 S8 S7 — Internal top bar: drag + minimize/maximize/close — worker — commit: 107a252
+- [x] T11 S10 — Icon clock as a tested state machine, log shown-icon changes, find/fix the missing check — worker — commit: (next)
 - [ ] T12 S9 S7 — Full green microphone with waves (L15 «A · Ondas») — inline after T11 — commit:
 - [ ] T13 — User re-test (S8, S9, S10, S6 app icon) — user — commit: n/a
 
@@ -52,3 +52,5 @@ the main window is only opened for reviewing text, history and settings. Branch 
 
 - L15 User choice (2026-12-15): animation «A · Ondas» — full green microphone with sound waves radiating to both sides (frames: none, inner arcs, inner+outer, outer; 150 ms).
 - L16 T10 evidence (worker, 2026-12-15): RED compile failure (TitleBarButton/TitleBarPress/title_bar_press undeclared, 21 errors) → GREEN; top bar 1st child flush with the top, label left, minimize/maximize(▢/❐)/close right, whole bar start_window_move, right-click show_window_menu, click_count>=2 zoom (may not reach the app after the compositor grabs the move — not promised in README); test renamed the_window_requests_client_side_decorations (R2-001). Workspace 305 passed, 4 ignored; clippy clean. Compositor behaviour unverified → T13.
+- L17 Native review (2026-12-15, lineage review-993b808a63b502fc, 01c46f4..107a252, 287 lines, medium, readability/reliability): approved, authority burned. Advisories: R2-001/R3-002 bar double-click zoom lacked the refresh the button has and may never fire after the compositor takes the move (fixed refresh; still unverified live); R2-002 stale test comment (fixed); R2-003/R3-001 window-control handlers only covered through pure helpers (GPUI handlers not unit-testable here; manual T13); R2-004 README drag area excludes the buttons (fixed); R2-005 T10 commit hash (fixed).
+- L18 T11 evidence (worker, 2026-12-15): root cause — ubuntu-appindicators drops a NewIcon that arrives while it is still reading the previous IconPixmap (appIndicator.js:253-269 accumulator cleared, nothing re-triggers) and never invalidates the cached pixmap; the old loop pushed animation frames every 150 ms so the Ready push landed 0-150 ms after the last frame and was lost until the Idle push. Fix: pure clock-injected IconClock driving run_indicator, QUIET_GAP 350 ms before a push that changes the icon kind, one combined ksni update (menu + icon), info! «icono de la barra kind=…» per shown-kind change. RED: API compile errors; defect RED with QUIET_GAP=0 → only the_check_waits_for_a_quiet_bar failed; GREEN 30 tray tests. Workspace 312 passed, 4 ignored; clippy clean. QUIET_GAP not measured on the compositor → T13.
