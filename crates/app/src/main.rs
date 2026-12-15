@@ -14,7 +14,7 @@ use eco_transcribe::models::{
 use eco_transcribe::{Backend, CancelToken, Progress, Transcriber, audio};
 use tracing_subscriber::EnvFilter;
 
-use eco_app::{serve, toggle, ui};
+use eco_app::{desktop, serve, toggle, ui};
 
 #[derive(Parser)]
 #[command(
@@ -57,6 +57,8 @@ enum Command {
     Serve,
     /// Inicia o detiene un dictado; abre la ventana si no hay ninguna instancia.
     ToggleDictado,
+    /// Instala el lanzador y el icono de Eco en el escritorio (menú de aplicaciones).
+    InstallDesktop,
 }
 
 #[derive(Subcommand)]
@@ -94,6 +96,7 @@ fn main() -> Result<()> {
         },
         Command::Serve => serve::run(),
         Command::ToggleDictado => toggle::run(),
+        Command::InstallDesktop => desktop::run(),
     }
 }
 

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Eco" style="color:#c9ccd1">
+  <title>Eco — Onda en la cápsula (barra superior)</title>
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+        <rect x="22" y="5" width="20" height="30" rx="10" stroke-width="4.5"/>
+        <path d="M14 27v3a18 18 0 0 0 36 0v-3M32 48v9M23 58h18" stroke-width="5"/>
+        <path d="M32 14v12" stroke-width="4.5"/></g>
+</svg>

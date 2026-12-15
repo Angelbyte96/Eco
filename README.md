@@ -164,6 +164,27 @@ RUST_LOG=eco=debug,eco_capture=debug eco record   # con logs detallados
 
 Mientras graba, muestra el cronómetro, un medidor de nivel y el estado del micrófono.
 
+### Lanzador e icono del escritorio
+
+```bash
+# No hace falta sudo: escribe solo en tu carpeta de usuario.
+eco install-desktop              # agrega Eco al menú de aplicaciones con su logo
+```
+
+Crea las carpetas que falten y escribe dos archivos (respeta `$XDG_DATA_HOME`;
+si no está definido usa `~/.local/share`):
+
+| Archivo | Contenido |
+|---|---|
+| `applications/eco.desktop` | lanzador: `Name=Eco`, `Exec=<ruta absoluta del ejecutable>`, `Icon=eco`, `StartupWMClass=eco`, `Categories=Utility;AudioVideo;` |
+| `icons/hicolor/scalable/apps/eco.svg` | el logo en neón (va embebido en el binario) |
+
+Así el menú de aplicaciones, el Dock y la lista de ventanas muestran el logo de Eco en lugar del
+icono genérico. `StartupWMClass=eco` coincide con el `app_id` de la ventana, que es lo que GNOME usa
+para agrupar una ventana con su lanzador. Volver a ejecutar el comando reescribe **solo esos dos
+archivos**; no toca nada más de `$XDG_DATA_HOME`. Si movés el binario, corré `eco install-desktop`
+otra vez para actualizar la ruta.
+
 ### Modelos y transcripción
 
 ```bash
@@ -295,6 +316,7 @@ Probalo a mano, en orden:
 | Ajustes | `~/.config/eco/settings.json` |
 | Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` (permisos `0600`) |
 | Registro de la instancia lanzada por el atajo | `~/.local/share/eco/serve.log` |
+| Lanzador e icono (`eco install-desktop`) | `~/.local/share/applications/eco.desktop`, `~/.local/share/icons/hicolor/scalable/apps/eco.svg` |
 
 ## Licencia
 

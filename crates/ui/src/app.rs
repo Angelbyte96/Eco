@@ -68,6 +68,9 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
                     title: Some("Eco — Dictado".into()),
                     ..Default::default()
                 }),
+                // S6: the Wayland app_id must match the `eco.desktop` basename so
+                // GNOME shows the neon icon in the window list.
+                app_id: Some("eco".into()),
                 ..Default::default()
             },
             |_window, cx| cx.new(|cx| DictationView::new(channels, cx)),

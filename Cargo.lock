@@ -1557,6 +1557,7 @@ dependencies = [
  "eco-transcribe",
  "eco-ui",
  "flume",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]
