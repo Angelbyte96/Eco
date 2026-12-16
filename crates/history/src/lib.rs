@@ -41,9 +41,42 @@ pub struct NewEntry {
     pub text: String,
 }
 
+/// Creates `path` with mode `0600` when missing and tightens it otherwise; any
+/// sidecar SQLite left behind (`-wal`, `-shm`, `-journal`) is tightened too.
+#[cfg(unix)]
+fn make_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // An empty file is a valid new SQLite database.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        match std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_private(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Failures opening or using the history database.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
+    #[error("no se pudieron restringir los permisos del historial en {path}: {source}")]
+    Permissions {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("no se pudo abrir el historial en {path}: {source}")]
     Open {
         path: PathBuf,
@@ -64,7 +97,16 @@ pub struct History {
 
 impl History {
     /// Opens (and migrates) the database at `path`.
+    ///
+    /// On Unix the file is private to its owner (mode `0600`): a new database
+    /// is created that way and an existing one with wider permissions is
+    /// tightened before SQLite opens it, so the dictated text is never readable
+    /// by other users. SQLite gives its `-wal`/`-journal` files the same mode.
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
+        make_private(path).map_err(|source| HistoryError::Permissions {
+            path: path.to_path_buf(),
+            source,
+        })?;
         let conn = Connection::open(path).map_err(|source| HistoryError::Open {
             path: path.to_path_buf(),
             source,
@@ -239,6 +281,50 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("history.sqlite3");
         (dir, path)
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .expect("metadatos")
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_database_is_created_readable_only_by_its_owner() {
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        history
+            .insert(&entry("2026-12-16T10:00:00-06:00", "privado"))
+            .expect("insertar");
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_database_with_wider_permissions_is_tightened_and_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path) = temp_db();
+        let history = History::open(&path).expect("abrir historial");
+        history
+            .insert(&entry("2026-12-16T10:00:00-06:00", "guardado"))
+            .expect("insertar");
+        drop(history);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        let reopened = History::open(&path).expect("reabrir historial");
+        assert_eq!(mode_of(&path), 0o600);
+        let texts: Vec<String> = reopened
+            .list()
+            .expect("lista")
+            .into_iter()
+            .map(|item| item.text)
+            .collect();
+        assert_eq!(texts, vec!["guardado".to_string()]);
     }
 
     #[test]
