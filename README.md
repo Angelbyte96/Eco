@@ -118,16 +118,23 @@ porque GPUI no desenfoca lo que queda detrás de un panel. En la barra superior 
 pueden elegir en reposo o con el texto listo, y al empezar a grabar la ventana vuelve a **Dictar**.
 
 La pestaña **Dictar** muestra una tarjeta con el estado, un botón redondo grande para grabar, el
-cronómetro, el medidor (o la barra de progreso) y los ajustes en uso (idioma, aceleración en
-compilaciones con `cuda` y «Copia automática» si está activada):
+cronómetro, el medidor (o la barra de progreso) y los ajustes en uso, cada uno con su nombre
+(«Idioma: Español», «Aceleración: GPU» en compilaciones con `cuda` y «Copia automática» si está
+activada):
 
 - **Listo**: el botón dice **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
 - **Grabando**: punto rojo, el botón se pone rojo y dice **Detener**, cronómetro `mm:ss` y medidor de
   nivel del micrófono: cada barra es una lectura reciente (la más nueva a la derecha) y la escala
   cubre la voz, de -50 dB a -6 dB, así que hablar bajo y alto se distingue. La grabación nunca se corta por silencio.
+- **Cronómetro**: mientras se graba marca la duración de la grabación en curso, sin leyenda. Al
+  terminar queda con la duración del último dictado y la leyenda **Último dictado**, para que se
+  sepa de dónde sale ese número (sigue ahí al cerrar y volver a abrir la ventana, incluso con el
+  proceso en la bandeja); sin ningún dictado todavía no hay cronómetro.
 - **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
 - **Listo ✓**: aparece debajo la tarjeta **Transcripción** con **Copiar**. Es un editor multilínea
-  para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); lo editado
+  para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); un clic
+  dentro del texto coloca el cursor ahí y lo que se escribe aparece en el acto, y el texto se
+  ajusta al ancho de la tarjeta (y del modal de **Ver**) tanto con foco como sin él. Lo editado
   es lo que copia el botón y queda guardado en el historial.
 - **Copiar** deja el texto en el portapapeles (funciona en Wayland con `wayland-data-control`) y el
   botón cambia su texto por un check que aparece con una animación corta y vuelve a **Copiar** a
@@ -159,8 +166,9 @@ compilaciones con `cuda` y «Copia automática» si está activada):
   interruptor (apagado por defecto). **Micrófono** es una **lista desplegable**: el campo cerrado
   muestra el dispositivo en uso («Predeterminado del sistema», el nombre elegido o «(no disponible)»
   si ya no está conectado) y al hacer clic se abre la lista de entradas (se filtran las salidas y
-  monitores de PipeWire) con la elegida marcada; elegir una la aplica y cierra la lista, y un clic
-  fuera también la cierra. Las demás filas siguen segmentadas: «Idioma: Español / Inglés /
+  monitores de PipeWire) con la elegida marcada; elegir una la aplica y cierra la lista, un segundo
+  clic en el propio campo también la cierra (alterna abrir y cerrar), y un clic fuera la cierra.
+  Las demás filas siguen segmentadas: «Idioma: Español / Inglés /
   Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca» (por
   defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con `cuda`,
   «Aceleración: Automática / CPU / GPU». Si el micrófono elegido está desconectado, la tarjeta avisa

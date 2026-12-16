@@ -139,6 +139,33 @@ impl TextEditor {
         self.byte_offset(self.cursor)
     }
 
+    /// Moves the cursor to a byte index of the text.
+    ///
+    /// S13: a click lands on a glyph, and the text layout reports byte indices,
+    /// while the editor counts characters. An index inside a character floors to
+    /// its start and an index past the end stops at the end.
+    pub fn set_cursor_byte(&mut self, byte: usize) {
+        let mut byte = byte.min(self.text.len());
+        while byte > 0 && !self.text.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        self.cursor = self.text[..byte].chars().count();
+    }
+
+    /// Byte offset where each logical line starts, in order.
+    ///
+    /// S13: the text is shaped one logical line at a time, and each shaped line
+    /// counts bytes from its own start; the view adds these offsets.
+    pub fn line_start_bytes(&self) -> Vec<usize> {
+        let mut starts = vec![0];
+        for (byte, character) in self.text.char_indices() {
+            if character == '\n' {
+                starts.push(byte + 1);
+            }
+        }
+        starts
+    }
+
     fn byte_offset(&self, char_index: usize) -> usize {
         if char_index >= self.char_count() {
             return self.text.len();
@@ -315,6 +342,37 @@ mod tests {
         assert_eq!(editor.cursor(), 0);
         editor.insert_str("á");
         assert_eq!(editor.text(), "áñé\nok");
+    }
+
+    #[test]
+    fn line_start_bytes_mark_where_each_logical_line_begins() {
+        // S13: the view shapes the text and reports a byte index inside one
+        // logical line; these are the offsets it adds to reach the text.
+        assert_eq!(TextEditor::with_text("uno\ndos").line_start_bytes(), vec![0, 4]);
+        assert_eq!(TextEditor::with_text("a\n").line_start_bytes(), vec![0, 2]);
+        assert_eq!(
+            TextEditor::with_text("ñ\nb\nc").line_start_bytes(),
+            vec![0, 3, 5]
+        );
+        assert_eq!(TextEditor::new().line_start_bytes(), vec![0]);
+    }
+
+    #[test]
+    fn a_byte_index_from_the_text_layout_moves_the_cursor() {
+        // S13: a click lands on a glyph, so it reports a byte index, while the
+        // editor counts characters.
+        let mut editor = TextEditor::with_text("café");
+        editor.set_cursor_byte(3);
+        assert_eq!(editor.cursor(), 3);
+        editor.set_cursor_byte(4);
+        assert_eq!(editor.cursor(), 3, "a byte inside é floors to the character");
+        editor.set_cursor_byte(5);
+        assert_eq!(editor.cursor(), 4);
+        editor.set_cursor_byte(99);
+        assert_eq!(editor.cursor(), 4, "past the end it stays at the end");
+        editor.set_cursor_byte(0);
+        editor.insert_str("x");
+        assert_eq!(editor.text(), "xcafé");
     }
 
     #[test]

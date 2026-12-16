@@ -61,6 +61,8 @@ pub struct Presentation {
     pub tone: Tone,
     pub status: String,
     pub timer: Option<String>,
+    /// S15: what the timer is, when it is not the live one: «Último dictado».
+    pub timer_caption: Option<String>,
     pub level: Option<f32>,
     pub progress: Option<u8>,
     pub message: Option<String>,
@@ -182,6 +184,7 @@ pub fn present(state: &UiState) -> Presentation {
         tone: Tone::Idle,
         status: String::from("Listo"),
         timer: None,
+        timer_caption: None,
         level: None,
         progress: None,
         message: None,
@@ -294,6 +297,20 @@ pub fn present(state: &UiState) -> Presentation {
             }
         }
         ModelStatus::Checking | ModelStatus::Ready => {}
+    }
+
+    // S15: a timer that is not the live one shows a finished dictation, so it
+    // carries «Último dictado»; while recording the timer is the current one.
+    if state.elapsed > Duration::ZERO {
+        presentation
+            .timer
+            .get_or_insert_with(|| format_mmss(state.elapsed));
+        if matches!(
+            state.dictation,
+            DictationState::Idle | DictationState::Ready { .. }
+        ) {
+            presentation.timer_caption = Some(String::from("Último dictado"));
+        }
     }
 
     presentation
@@ -528,17 +545,29 @@ pub fn settings_view(
 ///
 /// The acceleration only appears in CUDA builds, where it can be chosen.
 pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
-    let mut chips = vec![settings.language.label().to_string()];
+    // Rediseño S16: each chip names its setting, so «Automático» alone never
+    // leaves the user guessing what it refers to.
+    let mut chips = vec![format!("Idioma: {}", settings.language.label())];
     if cuda {
-        chips.push(match settings.acceleration {
-            Acceleration::Automatic => "Aceleración automática".to_string(),
-            other => other.label().to_string(),
-        });
+        chips.push(format!("Aceleración: {}", settings.acceleration.label()));
     }
     if settings.auto_copy {
         chips.push("Copia automática".to_string());
     }
     chips
+}
+
+/// S14: the list left open after a press, `on_field` telling whether the press
+/// landed on the dropdown's own field of row `row`.
+///
+/// A press on the field always toggles: the second click closes the list it
+/// opened. Any other press closes it, whichever event the window turns it into.
+pub fn dropdown_after_press(open: Option<usize>, row: usize, on_field: bool) -> Option<usize> {
+    if on_field {
+        (open != Some(row)).then_some(row)
+    } else {
+        None
+    }
 }
 
 /// Rediseño S8: the «Copiar» button of history row `id` shows the check only
@@ -836,6 +865,53 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_timer_after_a_dictation_says_it_is_the_last_one() {
+        // S15: el cronómetro quieto muestra la duración del último dictado y lo
+        // dice, para que al abrir la ventana no parezca un contador sin dueño.
+        let state = UiState {
+            elapsed: Duration::from_secs(63),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(view.timer.as_deref(), Some("01:03"));
+        assert_eq!(view.timer_caption.as_deref(), Some("Último dictado"));
+    }
+
+    #[test]
+    fn the_caption_stays_with_the_text_of_the_last_dictation() {
+        // S15: con el texto listo el cronómetro sigue siendo el último dictado.
+        let state = UiState {
+            dictation: ready("hola"),
+            elapsed: Duration::from_secs(5),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(view.timer.as_deref(), Some("00:05"));
+        assert_eq!(view.timer_caption.as_deref(), Some("Último dictado"));
+    }
+
+    #[test]
+    fn the_live_timer_of_a_recording_has_no_caption() {
+        // S15: mientras se graba, el cronómetro es el de ahora, no el pasado.
+        let state = UiState {
+            dictation: DictationState::Recording,
+            elapsed: Duration::from_secs(12),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(view.timer.as_deref(), Some("00:12"));
+        assert!(view.timer_caption.is_none());
+    }
+
+    #[test]
+    fn a_fresh_window_has_neither_timer_nor_caption() {
+        // S15: sin ningún dictado previo no hay marcador que explique.
+        let view = present(&UiState::default());
+        assert!(view.timer.is_none());
+        assert!(view.timer_caption.is_none());
+    }
+
+    #[test]
     fn reconnecting_keeps_the_timer_and_the_stop_button() {
         let state = UiState {
             dictation: DictationState::Reconnecting,
@@ -962,25 +1038,26 @@ mod tests {
 
     #[test]
     fn settings_chips_show_the_settings_in_use() {
-        // S3: idioma, aceleración only with CUDA, «Copia automática» when on.
+        // S3/S16: each chip names its setting; aceleración only with CUDA,
+        // «Copia automática» when on.
         let mut settings = Settings::default();
-        assert_eq!(settings_chips(&settings, false), vec!["Español"]);
+        assert_eq!(settings_chips(&settings, false), vec!["Idioma: Español"]);
         settings.auto_copy = true;
         settings.language = Language::Automatic;
         settings.acceleration = Acceleration::Gpu;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Automático", "GPU", "Copia automática"]
+            vec!["Idioma: Automático", "Aceleración: GPU", "Copia automática"]
         );
         settings.acceleration = Acceleration::Automatic;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Automático", "Aceleración automática", "Copia automática"]
+            vec!["Idioma: Automático", "Aceleración: Automática", "Copia automática"]
         );
         settings.acceleration = Acceleration::Cpu;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Automático", "CPU", "Copia automática"]
+            vec!["Idioma: Automático", "Aceleración: CPU", "Copia automática"]
         );
     }
 
@@ -1618,6 +1695,26 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_the_microphone_field_toggles_the_list() {
+        // S14: el segundo clic sobre el campo cierra la lista que abrió el primero.
+        let row = 1;
+        assert_eq!(dropdown_after_press(None, row, true), Some(row));
+        let open = dropdown_after_press(None, row, true);
+        assert_eq!(dropdown_after_press(open, row, true), None);
+        // Otra pulsación sobre el campo vuelve a abrirla.
+        assert_eq!(dropdown_after_press(Some(row), row, true), None);
+    }
+
+    #[test]
+    fn a_press_outside_the_field_closes_the_list_and_opens_nothing() {
+        // S14: el clic fuera sigue cerrando la lista, y con la lista cerrada no
+        // abre nada (el fallo era que ese clic la cerraba y el clic del campo la
+        // volvía a abrir).
+        assert_eq!(dropdown_after_press(Some(1), 1, false), None);
+        assert_eq!(dropdown_after_press(None, 1, false), None);
+    }
+
+    #[test]
     fn chips_never_name_the_acceleration_without_cuda() {
         // Rediseño S3.
         let settings = Settings {
@@ -1625,7 +1722,7 @@ mod tests {
             auto_copy: true,
             ..Settings::default()
         };
-        assert_eq!(settings_chips(&settings, false), vec!["Español", "Copia automática"]);
+        assert_eq!(settings_chips(&settings, false), vec!["Idioma: Español", "Copia automática"]);
     }
 
     #[test]
