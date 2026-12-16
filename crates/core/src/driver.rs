@@ -138,6 +138,8 @@ pub struct HistoryItem {
     pub duration: Duration,
     pub audio_path: PathBuf,
     pub text: String,
+    /// Rediseño S9: the text was changed after the transcription.
+    pub edited: bool,
 }
 
 /// A microphone the settings panel can offer (S13).

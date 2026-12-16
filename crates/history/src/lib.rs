@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use eco_core::HistoryItem;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// Schema version written by this build.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Migrations, applied in order; index + 1 is the version they reach.
 const MIGRATIONS: &[&str] = &[
@@ -26,6 +26,9 @@ const MIGRATIONS: &[&str] = &[
         text TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_dictations_created ON dictations (created_at DESC, id DESC);",
+    // v2 (rediseño S9): the «editado» mark; existing entries start unedited.
+    // Runs in the same transaction as its version bump, so it never runs twice.
+    "ALTER TABLE dictations ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// A dictation about to be stored.
@@ -102,8 +105,20 @@ impl History {
                 continue;
             }
             // DDL and its version bump commit together: an interruption leaves
-            // the old version, so the retry is idempotent (IF NOT EXISTS).
-            let tx = self.conn.unchecked_transaction()?;
+            // the old version and nothing applied, so the retry starts clean.
+            // IMMEDIATE takes the write lock first, and the version is read
+            // again inside it: a second Eco opening the same file at once waits
+            // and then skips the step instead of adding the column twice.
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            let applied: u32 = tx.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+                [],
+                |row| row.get(0),
+            )?;
+            if applied >= version {
+                tx.commit()?;
+                continue;
+            }
             tx.execute_batch(sql)?;
             tx.execute(
                 "INSERT INTO schema_version (version) VALUES (?1)",
@@ -140,9 +155,12 @@ impl History {
     }
 
     /// Saves the edited text of an entry. Returns whether it existed.
+    ///
+    /// A text that differs from the stored one marks the entry «editado»
+    /// (rediseño S9); saving the same text keeps the mark as it was.
     pub fn update_text(&self, id: i64, text: &str) -> Result<bool, HistoryError> {
         let changed = self.conn.execute(
-            "UPDATE dictations SET text = ?2 WHERE id = ?1",
+            "UPDATE dictations SET edited = (edited OR text <> ?2), text = ?2 WHERE id = ?1",
             params![id, text],
         )?;
         Ok(changed > 0)
@@ -153,7 +171,7 @@ impl History {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, created_at, duration_ms, audio_path, text
+                "SELECT id, created_at, duration_ms, audio_path, text, edited
                  FROM dictations WHERE id = ?1",
                 params![id],
                 row_to_item,
@@ -164,7 +182,7 @@ impl History {
     /// Every entry, newest first (by date, then insertion order).
     pub fn list(&self) -> Result<Vec<HistoryItem>, HistoryError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, created_at, duration_ms, audio_path, text
+            "SELECT id, created_at, duration_ms, audio_path, text, edited
              FROM dictations ORDER BY created_at DESC, id DESC",
         )?;
         let items = statement.query_map([], row_to_item)?;
@@ -200,6 +218,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryItem> {
         duration: Duration::from_millis(u64::try_from(duration_ms).unwrap_or(0)),
         audio_path: PathBuf::from(row.get::<_, String>(3)?),
         text: row.get(4)?,
+        edited: row.get(5)?,
     })
 }
 
@@ -258,7 +277,8 @@ mod tests {
         let rows: u32 = conn
             .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
             .expect("contar");
-        assert_eq!(rows, 2, "las filas de versión quedan intactas");
+        // One row per migration plus the future version inserted above.
+        assert_eq!(rows, SCHEMA_VERSION + 1, "las filas de versión quedan intactas");
     }
 
     #[test]
@@ -289,6 +309,151 @@ mod tests {
             history.get(id).expect("leer").expect("existe").text,
             "texto"
         );
+    }
+
+    #[test]
+    fn a_version_one_history_migrates_keeping_its_entries_unedited() {
+        // Rediseño S9: existing databases gain the «editado» mark without
+        // losing or changing any entry.
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).expect("abrir sqlite");
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                INSERT INTO schema_version (version) VALUES (1);",
+            )
+            .expect("versión 1");
+            conn.execute_batch(MIGRATIONS[0]).expect("tabla v1");
+            conn.execute(
+                "INSERT INTO dictations (created_at, duration_ms, audio_path, text)
+                 VALUES ('2026-12-13T21:15:00-03:00', 42500, '/tmp/viejo.wav', 'texto viejo')",
+                [],
+            )
+            .expect("fila v1");
+        }
+        let history = History::open(&path).expect("migrar a v2");
+        assert_eq!(history.schema_version().expect("version"), 2);
+        let items = history.list().expect("lista");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "texto viejo");
+        assert_eq!(items[0].created_at, "2026-12-13T21:15:00-03:00");
+        assert_eq!(items[0].duration, Duration::from_millis(42_500));
+        assert_eq!(items[0].audio_path, PathBuf::from("/tmp/viejo.wav"));
+        assert!(!items[0].edited);
+    }
+
+    #[test]
+    fn changing_the_text_marks_the_entry_edited_and_saving_the_same_text_does_not() {
+        // Rediseño S9: copying saves the text too; only a real change marks it.
+        let history = History::in_memory().expect("historial");
+        let id = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "original"))
+            .expect("insertar");
+        assert!(!history.get(id).expect("leer").expect("existe").edited);
+        assert!(history.update_text(id, "original").expect("guardar igual"));
+        assert!(!history.get(id).expect("leer").expect("existe").edited);
+        assert!(history.update_text(id, "corregido").expect("editar"));
+        let stored = history.get(id).expect("leer").expect("existe");
+        assert_eq!(stored.text, "corregido");
+        assert!(stored.edited);
+        assert!(history.list().expect("lista")[0].edited);
+        // Saving the edited text again keeps the mark.
+        assert!(history.update_text(id, "corregido").expect("guardar igual"));
+        assert!(history.get(id).expect("leer").expect("existe").edited);
+    }
+
+    #[test]
+    fn a_v1_history_with_rows_migrates_keeping_every_field_and_defaults_unedited() {
+        // Verifier probe (rediseño S9).
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).expect("abrir sqlite");
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (1);",
+            )
+            .expect("versión 1");
+            conn.execute_batch(MIGRATIONS[0]).expect("tabla v1");
+            for (created, duration, audio, text) in [
+                ("2026-12-13T21:15:00-03:00", 42_500_i64, "/tmp/a.wav", String::from("Hola, ¿qué tal?")),
+                ("2026-12-12T09:00:00-03:00", 0_i64, "/tmp/b.wav", String::new()),
+                ("2026-12-11T23:59:59-03:00", 3_600_000_i64, "/espacio/ñandú.wav", "larga ".repeat(300)),
+            ] {
+                conn.execute(
+                    "INSERT INTO dictations (created_at, duration_ms, audio_path, text) VALUES (?1, ?2, ?3, ?4)",
+                    params![created, duration, audio, text],
+                )
+                .expect("fila v1");
+            }
+        }
+        let history = History::open(&path).expect("migrar a v2");
+        let items = history.list().expect("lista");
+        assert_eq!(items.iter().map(|item| item.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(items[0].duration, Duration::from_millis(42_500));
+        assert_eq!(items[1].text, "", "el texto vacío se conserva");
+        assert_eq!(items[1].duration, Duration::from_millis(0));
+        assert_eq!(items[2].audio_path, PathBuf::from("/espacio/ñandú.wav"));
+        assert_eq!(items[2].text, "larga ".repeat(300));
+        assert!(items.iter().all(|item| !item.edited));
+        drop(history);
+        let reopened = History::open(&path).expect("reabrir");
+        assert_eq!(reopened.list().expect("lista").len(), 3);
+        drop(reopened);
+        let rows: u32 = Connection::open(&path)
+            .expect("conexión")
+            .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
+            .expect("contar");
+        assert_eq!(rows, 2, "la migración no se reaplica");
+    }
+
+    #[test]
+    fn a_second_open_racing_the_migration_skips_the_applied_step() {
+        // Verifier advisory (rediseño S9): two Eco processes opening a v1 file
+        // at once must not add the `edited` column twice.
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).expect("abrir sqlite");
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (1);",
+            )
+            .expect("versión 1");
+            conn.execute_batch(MIGRATIONS[0]).expect("tabla v1");
+        }
+        // The barrier releases every thread at once (review R3-001), so the
+        // opens really overlap instead of running one after another.
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    History::open(&path).map(|_| ()).map_err(|err| err.to_string())
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("hilo").expect("cada apertura migra o salta");
+        }
+        let history = History::open(&path).expect("abrir");
+        assert_eq!(history.schema_version().expect("version"), 2);
+    }
+
+    #[test]
+    fn reverting_an_edit_keeps_the_mark_and_an_unknown_id_changes_nothing() {
+        // Verifier probe (rediseño S9).
+        let history = History::in_memory().expect("historial");
+        let id = history
+            .insert(&entry("2026-12-13T21:15:00-03:00", "original"))
+            .expect("insertar");
+        assert!(history.update_text(id, "corregido").expect("editar"));
+        assert!(history.update_text(id, "original").expect("revertir"));
+        let row = history.get(id).expect("leer").expect("existe");
+        assert_eq!(row.text, "original");
+        assert!(row.edited, "«editado» no se borra al volver al texto original");
+        assert!(!history.update_text(id + 1, "x").expect("desconocido"));
+        assert_eq!(history.list().expect("lista").len(), 1);
     }
 
     #[test]

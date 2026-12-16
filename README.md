@@ -136,8 +136,8 @@ compilaciones con `cuda` y «Copia automática» si está activada):
   ventana está tapada o en otra pantalla del escritorio.
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar** (la fila
   copiada muestra el check animado durante ~1,5 s). **Ver**
-  abre el texto en la tarjeta **Transcripción** de **Dictar**; al copiarlo o cambiar de pestaña, la
-  edición se guarda en su entrada. Si el WAV ya no existe,
+  abre un modal con el texto completo para corregirlo y **Copiar**; al copiar o **Cerrar**, si el
+  texto cambió se guarda en su entrada y la fila muestra la marca «editado». Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
 - **Limpieza del historial**: en **Historial**, la fila **Borrar:** borra las entradas
   anteriores a «1 día», «7 días» o «30 días» (mismo criterio de días calendario que los audios: el
@@ -368,7 +368,7 @@ Probalo a mano, en orden:
 4. Abrí **Ver transcripción**, corregí una palabra y pulsá **Copiar**: el botón muestra el check animado y el
    texto corregido queda en el portapapeles.
 5. Abrí **Historial**: el dictado aparece primero, con fecha, duración y el texto corregido; **Ver** lo
-   reabre y **Copiar** lo copia.
+   abre en un modal (corregilo y cerrá: la fila dice «editado») y **Copiar** lo copia.
 6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar» y repetí un dictado corto: el texto
    queda copiado sin pulsar nada.
 7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga

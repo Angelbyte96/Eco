@@ -522,6 +522,16 @@ pub fn history_copy_confirmed(copied_entry: Option<i64>, copied: bool, id: i64) 
     copied && copied_entry == Some(id)
 }
 
+/// Rediseño S9: the text the «Ver» modal must save for entry `id` — only
+/// when the entry still exists and the text differs from the stored one.
+pub fn modal_text_to_save(history: &[HistoryItem], id: i64, text: &str) -> Option<String> {
+    history
+        .iter()
+        .find(|item| item.id == id)
+        .filter(|item| item.text != text)
+        .map(|_| text.to_string())
+}
+
 /// One row of the history list (S12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
@@ -533,6 +543,8 @@ pub struct HistoryRow {
     pub preview: String,
     /// «sin audio» when the WAV file no longer exists (S8); empty otherwise.
     pub audio: String,
+    /// Rediseño S9: «editado» when the text was changed; empty otherwise.
+    pub edited: String,
 }
 
 /// A cleanup the history panel can request (S4).
@@ -599,6 +611,11 @@ pub fn history_view(
                     String::new()
                 } else {
                     "sin audio".to_string()
+                },
+                edited: if item.edited {
+                    "editado".to_string()
+                } else {
+                    String::new()
                 },
             })
             .collect(),
@@ -1173,6 +1190,7 @@ mod tests {
                 duration: Duration::from_secs(125),
                 audio_path: "/tmp/borrado.wav".into(),
                 text: "texto conservado".into(),
+                edited: false,
             },
             HistoryItem {
                 id: 8,
@@ -1180,6 +1198,7 @@ mod tests {
                 duration: Duration::from_secs(60),
                 audio_path: "/tmp/presente.wav".into(),
                 text: "texto con audio".into(),
+                edited: false,
             },
         ];
         let view = history_view(true, &items, |path| path.ends_with("presente.wav"), false);
@@ -1195,6 +1214,7 @@ mod tests {
             duration: Duration::from_secs(125),
             audio_path: "/tmp/a.wav".into(),
             text: format!("{}\nsegunda línea", "a".repeat(120)),
+            edited: false,
         }];
         let view = history_view(true, &items, |_| true, false);
         assert!(view.visible);
@@ -1244,6 +1264,7 @@ mod tests {
             duration: Duration::from_secs(60),
             audio_path: "/tmp/a.wav".into(),
             text: "texto".into(),
+            edited: false,
         }];
         let view = history_view(true, &items, |_| true, false);
         // Rediseño S4: the card is already titled «Historial».
@@ -1277,6 +1298,7 @@ mod tests {
             duration: Duration::from_secs(60),
             audio_path: "/tmp/a.wav".into(),
             text: "texto".into(),
+            edited: false,
         }];
         let view = history_view(true, &items, |_| true, true);
         assert_eq!(
@@ -1305,6 +1327,39 @@ mod tests {
         }
         assert_eq!(state.level_history.len(), METER_BARS);
         assert!(meter_bars(&state.level_history).iter().all(|bar| *bar == 1.0));
+    }
+
+    #[test]
+    fn an_edited_history_row_is_marked_editado() {
+        // Rediseño S9.
+        let item = |id, edited| HistoryItem {
+            id,
+            created_at: "2026-12-13T21:15:00-03:00".into(),
+            duration: Duration::from_secs(5),
+            audio_path: "/tmp/a.wav".into(),
+            text: "texto".into(),
+            edited,
+        };
+        let view = history_view(true, &[item(1, true), item(2, false)], |_| true, false);
+        assert_eq!(view.rows[0].edited, "editado");
+        assert_eq!(view.rows[1].edited, "");
+    }
+
+    #[test]
+    fn the_modal_saves_only_a_changed_text_of_an_existing_entry() {
+        // Rediseño S9 (review R3-001): Copiar, Cerrar, a tab change and a new
+        // recording all save through this decision.
+        let items = vec![HistoryItem {
+            id: 4,
+            created_at: "2026-12-13T21:15:00-03:00".into(),
+            duration: Duration::from_secs(5),
+            audio_path: "/tmp/a.wav".into(),
+            text: "original".into(),
+            edited: false,
+        }];
+        assert_eq!(modal_text_to_save(&items, 4, "original"), None);
+        assert_eq!(modal_text_to_save(&items, 4, "corregido").as_deref(), Some("corregido"));
+        assert_eq!(modal_text_to_save(&items, 5, "corregido"), None, "entrada borrada");
     }
 
     #[test]
