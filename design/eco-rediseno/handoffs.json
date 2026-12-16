@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "chosen": "01-cristal-pestanas.html",
+  "handoffs": {
+    "01-cristal-pestanas.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2026-12-16T00:24:41.368Z",
+      "startedAt": "2026-12-16T00:24:44.229Z",
+      "implementedAt": null
+    }
+  }
+}
