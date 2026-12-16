@@ -339,6 +339,17 @@ impl SettingsGroup {
     }
 }
 
+/// How a settings row offers its choices (S5/S11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsControl {
+    /// A two-state switch: «Copiar automáticamente al terminar» (S5).
+    Switch,
+    /// A closed field that opens the list of choices: «Micrófono» (S11).
+    Dropdown,
+    /// The choices side by side (S5).
+    Segmented,
+}
+
 /// One row of the plain settings panel (S11/S13/S20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRow {
@@ -346,6 +357,8 @@ pub struct SettingsRow {
     pub label: String,
     pub value: String,
     pub choices: Vec<SettingsChoice>,
+    /// S11: a switch, a dropdown or segmented buttons.
+    pub control: SettingsControl,
 }
 
 /// Number of bars of the level meter.
@@ -402,6 +415,7 @@ pub fn settings_view(
                 selected: !settings.auto_copy,
             },
         ],
+        control: SettingsControl::Switch,
     }];
 
     let mut microphone_choices = vec![SettingsChoice {
@@ -434,6 +448,8 @@ pub fn settings_view(
         label: "Micrófono".into(),
         value: selected_name,
         choices: microphone_choices,
+        // S11: the device list opens on click instead of showing every choice.
+        control: SettingsControl::Dropdown,
     });
 
     rows.push(SettingsRow {
@@ -448,6 +464,7 @@ pub fn settings_view(
                 selected: settings.language == *language,
             })
             .collect(),
+        control: SettingsControl::Segmented,
     });
 
     rows.push(SettingsRow {
@@ -462,6 +479,7 @@ pub fn settings_view(
                 selected: settings.audio_retention == *retention,
             })
             .collect(),
+        control: SettingsControl::Segmented,
     });
 
     rows.push(SettingsRow {
@@ -476,6 +494,7 @@ pub fn settings_view(
                 selected: settings.history_retention == *retention,
             })
             .collect(),
+        control: SettingsControl::Segmented,
     });
 
     if cuda {
@@ -491,6 +510,7 @@ pub fn settings_view(
                     selected: settings.acceleration == *acceleration,
                 })
                 .collect(),
+            control: SettingsControl::Segmented,
         });
     }
 
@@ -1552,14 +1572,49 @@ mod tests {
         let switches: Vec<&str> = view
             .rows
             .iter()
-            .filter(|row| {
-                row.choices
-                    .iter()
-                    .all(|choice| matches!(choice.value, SettingsValue::AutoCopy(_)))
-            })
+            .filter(|row| row.control == SettingsControl::Switch)
             .map(|row| row.label.as_str())
             .collect();
         assert_eq!(switches, vec!["Copiar automáticamente al terminar"]);
+    }
+
+    #[test]
+    fn only_the_microphone_row_is_a_dropdown() {
+        // S11: los micrófonos se eligen en una lista desplegable y el resto de
+        // los ajustes siguen segmentados (o en interruptor).
+        let devices = vec![MicrophoneInfo {
+            id: "pipewire:mic-usb".into(),
+            name: "Micrófono USB".into(),
+            is_default: false,
+        }];
+        let view = settings_view(&Settings::default(), true, &devices, None);
+        let dropdowns: Vec<&str> = view
+            .rows
+            .iter()
+            .filter(|row| row.control == SettingsControl::Dropdown)
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(dropdowns, vec!["Micrófono"]);
+        let controls: Vec<SettingsControl> = view.rows.iter().map(|row| row.control).collect();
+        assert_eq!(
+            controls,
+            vec![
+                SettingsControl::Switch,
+                SettingsControl::Dropdown,
+                SettingsControl::Segmented,
+                SettingsControl::Segmented,
+                SettingsControl::Segmented,
+                SettingsControl::Segmented,
+            ]
+        );
+        // El campo cerrado muestra el dispositivo elegido o el del sistema.
+        let microphone = view
+            .rows
+            .iter()
+            .find(|row| row.control == SettingsControl::Dropdown)
+            .expect("fila del micrófono");
+        assert_eq!(microphone.value, "Predeterminado del sistema");
+        assert!(microphone.choices[0].selected);
     }
 
     #[test]

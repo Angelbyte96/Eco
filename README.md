@@ -156,11 +156,15 @@ compilaciones con `cuda` y «Copia automática» si está activada):
   Después de borrar, la lista y «Audios: N» se actualizan.
 - **Ajustes**: tres tarjetas, **Dictado**, **Almacenamiento** y **Rendimiento** (esta última solo con
   `cuda`), con las opciones como botones segmentados. «Copiar automáticamente al terminar» es un
-  interruptor (apagado por defecto); además hay selector de micrófono
-  (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire), «Idioma: Español /
-  Inglés / Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca»
-  (por defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con
-  `cuda`, «Aceleración: Automática / CPU / GPU».
+  interruptor (apagado por defecto). **Micrófono** es una **lista desplegable**: el campo cerrado
+  muestra el dispositivo en uso («Predeterminado del sistema», el nombre elegido o «(no disponible)»
+  si ya no está conectado) y al hacer clic se abre la lista de entradas (se filtran las salidas y
+  monitores de PipeWire) con la elegida marcada; elegir una la aplica y cierra la lista, y un clic
+  fuera también la cierra. Las demás filas siguen segmentadas: «Idioma: Español / Inglés /
+  Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca» (por
+  defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con `cuda`,
+  «Aceleración: Automática / CPU / GPU». Si el micrófono elegido está desconectado, la tarjeta avisa
+  que se usará el del sistema.
 - **Idioma**: forzar un idioma hace que Whisper escriba (o traduzca) todo en ese idioma. Para un
   dictado que mezcla español e inglés usá **Automático**: Whisper detecta el idioma de cada tramo
   de hasta 25 s. El cambio aplica desde la próxima transcripción, sin recargar el modelo.
@@ -373,8 +377,9 @@ Probalo a mano, en orden:
    abre en un modal (corregilo y cerrá: la fila dice «editado») y **Copiar** lo copia. **Borrar
    historial…** abre el modal de limpieza: elegí un rango y comprobá el número de entradas que
    anuncia; **Cancelar** no borra nada.
-6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar» y repetí un dictado corto: el texto
-   queda copiado sin pulsar nada.
+6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar», abrí la lista desplegable de
+   **Micrófono**, elegí otro dispositivo (la lista se cierra y el campo muestra el elegido) y repetí
+   un dictado corto: el texto queda copiado sin pulsar nada.
 7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
    en segundo plano sin congelar la ventana.
 
