@@ -73,8 +73,9 @@ pub struct Presentation {
     pub transcript_visible: bool,
     pub download_visible: bool,
     pub download_percent: Option<u8>,
-    /// S9: "Copiar" or "Copiado ✓" while the feedback lasts.
-    pub copy_label: Option<String>,
+    /// Rediseño S8: the «Copiar» button shows the animated check instead of
+    /// its label while the copy feedback lasts.
+    pub copy_confirmed: bool,
 }
 
 impl Presentation {
@@ -111,6 +112,8 @@ pub struct UiState {
     pub history: Vec<HistoryItem>,
     /// True while the editor shows an old dictation from the history list.
     pub history_editing: bool,
+    /// Rediseño S7: the last [`METER_BARS`] level readings, oldest first.
+    pub level_history: Vec<f32>,
 }
 
 impl Default for UiState {
@@ -128,11 +131,22 @@ impl Default for UiState {
             audio_usage: None,
             history: Vec::new(),
             history_editing: false,
+            level_history: Vec::new(),
         }
     }
 }
 
 impl UiState {
+    /// Records one level reading for the meter, keeping the last [`METER_BARS`].
+    pub fn push_level(&mut self, level: f32) {
+        self.level = level;
+        self.level_history.push(level.clamp(0.0, 1.0));
+        if self.level_history.len() > METER_BARS {
+            let excess = self.level_history.len() - METER_BARS;
+            self.level_history.drain(..excess);
+        }
+    }
+
     /// Shows `tab`; selecting the open tab keeps it open (S2).
     pub fn select_tab(&mut self, tab: Tab) {
         self.tab = tab;
@@ -173,7 +187,7 @@ pub fn present(state: &UiState) -> Presentation {
         transcript_visible,
         download_visible: false,
         download_percent: None,
-        copy_label: None,
+        copy_confirmed: false,
     };
 
     match &state.dictation {
@@ -210,11 +224,7 @@ pub fn present(state: &UiState) -> Presentation {
             presentation.tone = Tone::Ready;
             presentation.status = "Listo".into();
             presentation.actions = vec![Action::Grab, Action::Copy];
-            presentation.copy_label = Some(if state.copied {
-                "Copiado ✓".into()
-            } else {
-                "Copiar".into()
-            });
+            presentation.copy_confirmed = state.copied;
             // S14: a notice while Ready (history unavailable, settings save
             // failure) must stay visible as a warning line under the result.
             presentation.message = state.notice.clone();
@@ -241,11 +251,7 @@ pub fn present(state: &UiState) -> Presentation {
         }
         if transcript_visible {
             presentation.actions.push(Action::Copy);
-            presentation.copy_label = Some(if state.copied {
-                "Copiado ✓".into()
-            } else {
-                "Copiar".into()
-            });
+            presentation.copy_confirmed = state.copied;
         }
     }
 
@@ -335,6 +341,18 @@ pub struct SettingsRow {
     pub label: String,
     pub value: String,
     pub choices: Vec<SettingsChoice>,
+}
+
+/// Number of bars of the level meter.
+pub const METER_BARS: usize = 28;
+
+/// Rediseño S7: the meter bars, one recent reading each with the newest on the
+/// right; missing readings are flat.
+pub fn meter_bars(history: &[f32]) -> Vec<f32> {
+    let recent = &history[history.len().saturating_sub(METER_BARS)..];
+    let mut bars = vec![0.0; METER_BARS - recent.len()];
+    bars.extend(recent.iter().map(|level| level.clamp(0.0, 1.0)));
+    bars
 }
 
 /// Computes the settings panel.
@@ -498,14 +516,10 @@ pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
     chips
 }
 
-/// Rediseño S4: the «Copiar» button of history row `id`; only the row copied
-/// last reads «Copiado ✓», and only while the feedback lasts.
-pub fn history_copy_label(copied_entry: Option<i64>, copied: bool, id: i64) -> &'static str {
-    if copied && copied_entry == Some(id) {
-        "Copiado ✓"
-    } else {
-        "Copiar"
-    }
+/// Rediseño S8: the «Copiar» button of history row `id` shows the check only
+/// when that row was copied last, and only while the feedback lasts.
+pub fn history_copy_confirmed(copied_entry: Option<i64>, copied: bool, id: i64) -> bool {
+    copied && copied_entry == Some(id)
 }
 
 /// One row of the history list (S12).
@@ -714,11 +728,11 @@ mod tests {
         assert_eq!(view.actions, vec![Action::Grab, Action::Copy]);
         assert!(view.transcript_visible);
         assert!(view.tabs_enabled);
-        assert_eq!(view.copy_label.as_deref(), Some("Copiar"));
+        assert!(view.has(Action::Copy) && !view.copy_confirmed);
     }
 
     #[test]
-    fn copy_button_says_copiado_while_the_feedback_lasts() {
+    fn copy_button_confirms_with_a_check_while_the_feedback_lasts() {
         let state = UiState {
             dictation: ready("hola"),
             model: ModelStatus::Ready,
@@ -726,7 +740,7 @@ mod tests {
             ..UiState::default()
         };
         let view = present(&state);
-        assert_eq!(view.copy_label.as_deref(), Some("Copiado ✓"));
+        assert!(view.copy_confirmed, "rediseño S8: the button shows the animated check");
     }
 
     #[test]
@@ -985,7 +999,7 @@ mod tests {
             view.message.as_deref(),
             Some("El historial no está disponible; el dictado no quedó guardado.")
         );
-        assert_eq!(view.copy_label.as_deref(), Some("Copiar"));
+        assert!(view.has(Action::Copy) && !view.copy_confirmed);
     }
 
     #[test]
@@ -1110,7 +1124,7 @@ mod tests {
         let view = present(&state);
         assert!(view.transcript_visible);
         assert_eq!(view.actions, vec![Action::Grab, Action::Copy]);
-        assert_eq!(view.copy_label.as_deref(), Some("Copiar"));
+        assert!(view.has(Action::Copy) && !view.copy_confirmed);
     }
 
     #[test]
@@ -1276,6 +1290,24 @@ mod tests {
     }
 
     #[test]
+    fn the_meter_scrolls_recent_levels_newest_on_the_right() {
+        // Rediseño S7: each bar is one recent reading, so loud and quiet moments
+        // draw different heights instead of one silhouette scaled up and down.
+        let mut state = UiState::default();
+        state.push_level(0.2);
+        state.push_level(0.9);
+        let bars = meter_bars(&state.level_history);
+        assert_eq!(bars.len(), METER_BARS);
+        assert_eq!(&bars[METER_BARS - 2..], &[0.2, 0.9]);
+        assert!(bars[..METER_BARS - 2].iter().all(|bar| *bar == 0.0));
+        for _ in 0..100 {
+            state.push_level(1.5);
+        }
+        assert_eq!(state.level_history.len(), METER_BARS);
+        assert!(meter_bars(&state.level_history).iter().all(|bar| *bar == 1.0));
+    }
+
+    #[test]
     fn progress_is_capped_at_one_hundred() {
         let state = UiState {
             dictation: DictationState::Transcribing { progress: 120 },
@@ -1287,12 +1319,12 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_history_row_says_copiado_while_the_feedback_lasts() {
-        // Rediseño S4: only the row that was copied shows «Copiado ✓».
-        assert_eq!(history_copy_label(Some(7), true, 7), "Copiado ✓");
-        assert_eq!(history_copy_label(Some(7), true, 8), "Copiar");
-        assert_eq!(history_copy_label(Some(7), false, 7), "Copiar");
-        assert_eq!(history_copy_label(None, true, 7), "Copiar");
+    fn only_the_copied_history_row_confirms_while_the_feedback_lasts() {
+        // Rediseño S8: only the row that was copied shows the check.
+        assert!(history_copy_confirmed(Some(7), true, 7));
+        assert!(!history_copy_confirmed(Some(7), true, 8));
+        assert!(!history_copy_confirmed(Some(7), false, 7));
+        assert!(!history_copy_confirmed(None, true, 7));
     }
 
     #[test]
@@ -1333,7 +1365,7 @@ mod tests {
         };
         let view = present(&state);
         assert!(view.transcript_visible);
-        assert_eq!(view.copy_label.as_deref(), Some("Copiado ✓"));
+        assert!(view.copy_confirmed, "rediseño S8: the button shows the animated check");
     }
 
     #[test]

@@ -123,17 +123,19 @@ compilaciones con `cuda` y «Copia automática» si está activada):
 
 - **Listo**: el botón dice **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
 - **Grabando**: punto rojo, el botón se pone rojo y dice **Detener**, cronómetro `mm:ss` y medidor de
-  nivel del micrófono. La grabación nunca se corta por silencio.
+  nivel del micrófono: cada barra es una lectura reciente (la más nueva a la derecha) y la escala
+  cubre la voz, de -50 dB a -6 dB, así que hablar bajo y alto se distingue. La grabación nunca se corta por silencio.
 - **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
 - **Listo ✓**: aparece debajo la tarjeta **Transcripción** con **Copiar**. Es un editor multilínea
   para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); lo editado
   es lo que copia el botón y queda guardado en el historial.
 - **Copiar** deja el texto en el portapapeles (funciona en Wayland con `wayland-data-control`) y el
-  botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
+  botón cambia su texto por un check que aparece con una animación corta y vuelve a **Copiar** a
+  los ~1,5 s.
 - **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
   ventana está tapada o en otra pantalla del escritorio.
 - **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar** (la fila
-  copiada muestra **Copiado ✓** durante ~2 s). **Ver**
+  copiada muestra el check animado durante ~1,5 s). **Ver**
   abre el texto en la tarjeta **Transcripción** de **Dictar**; al copiarlo o cambiar de pestaña, la
   edición se guarda en su entrada. Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
@@ -363,7 +365,7 @@ Probalo a mano, en orden:
 2. Hablá unos 2 minutos **con pausas largas**; el cronómetro sigue y la grabación nunca se detiene.
 3. Volvé a pulsar el atajo: pasa a «Transcribiendo» con porcentaje y, en segundos, a «Listo» con el
    check y la notificación «Transcripción lista».
-4. Abrí **Ver transcripción**, corregí una palabra y pulsá **Copiar**: el botón dice «Copiado ✓» y el
+4. Abrí **Ver transcripción**, corregí una palabra y pulsá **Copiar**: el botón muestra el check animado y el
    texto corregido queda en el portapapeles.
 5. Abrí **Historial**: el dictado aparece primero, con fecha, duración y el texto corregido; **Ver** lo
    reabre y **Copiar** lo copia.
