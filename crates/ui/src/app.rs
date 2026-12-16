@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eco_core::{DictationState, DriverCommand, DriverEvent, HistoryCleanup};
+use eco_core::{DictationState, DriverCommand, DriverEvent};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
@@ -24,10 +24,10 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, HistoryDelete, METER_BARS, Presentation, SettingsGroup, SettingsRow, SettingsValue,
-    Tab, Tone,
-    UiSection, UiState, format_mmss, format_history_date, history_copy_confirmed, history_view, modal_text_to_save, meter_bars, present, settings_chips,
-    settings_view,
+    Action, DeleteModalClick, HistoryDeleteRange, METER_BARS, Presentation, SettingsGroup,
+    SettingsRow, SettingsValue, Tab, Tone, UiSection, UiState, delete_modal_click, delete_modal_view,
+    format_history_date, format_mmss, history_copy_confirmed, history_view, meter_bars,
+    modal_text_to_save, present, settings_chips, settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
 
@@ -315,8 +315,9 @@ struct DictationView {
     copy_count: u64,
     /// Rediseño S8: the history row whose «Copiar» shows the check.
     copied_entry: Option<i64>,
-    /// S4: first click on «Todo» arms the destructive button for a second click.
-    history_confirm_all: bool,
+    /// S10: the delete modal is open and this range is selected; nothing is
+    /// deleted until the confirm button is pressed.
+    delete_modal: Option<HistoryDeleteRange>,
     /// S2/S3: the top-bar indicator, kept in step with the dictation state.
     tray: Option<TrayHandle>,
     /// Rediseño S3: images decoded once and reused on every frame.
@@ -359,7 +360,7 @@ impl DictationView {
             copy_feedback: None,
             copy_count: 0,
             copied_entry: None,
-            history_confirm_all: false,
+            delete_modal: None,
             tray: channels.tray,
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
             logo_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO_SVG.to_vec())),
@@ -389,6 +390,7 @@ impl DictationView {
                     self.state.level_history.clear();
                     // Rediseño S2: a new recording brings the window back to «Dictar».
                     self.close_history_modal(cx);
+                    self.delete_modal = None;
                     self.state.select_tab(Tab::Dictation);
                     self.state.history_editing = false;
                 }
@@ -423,6 +425,7 @@ impl DictationView {
             DriverEvent::Model(status) => self.state.model = status,
             DriverEvent::Notice(message) => self.state.notice = Some(message),
             DriverEvent::History(items) => self.state.history = items,
+            DriverEvent::HistoryCleanupPreview(counts) => self.state.cleanup_counts = counts,
             DriverEvent::HistorySaved(id) => self.history_id = Some(id),
             DriverEvent::Devices(devices) => self.state.devices = devices,
             DriverEvent::Settings(settings) => self.state.settings = settings,
@@ -460,8 +463,8 @@ impl DictationView {
         if !present(&self.state).tabs_enabled && tab != Tab::Dictation {
             return;
         }
-        // Changing tab cancels a pending «Todo» confirmation (S4).
-        self.history_confirm_all = false;
+        // S10: changing tab closes the delete modal and deletes nothing.
+        self.delete_modal = None;
         self.close_history_modal(cx);
         if self.state.tab != tab {
             // S12: leaving «Dictar» keeps the edits of the open history entry,
@@ -495,8 +498,8 @@ impl DictationView {
         // Rediseño S9: a tray line saves and closes the «Ver» modal like a tab.
         self.close_history_modal(cx);
         self.state.open_section(section);
-        // Opening a section cancels a pending «Todo» confirmation (S4).
-        self.history_confirm_all = false;
+        // S10: opening a section closes the delete modal and deletes nothing.
+        self.delete_modal = None;
         match section {
             UiSection::Transcript => info!("la bandeja abrió la transcripción"),
             UiSection::History => {
@@ -529,32 +532,27 @@ impl DictationView {
         }
     }
 
-    /// S4: «Todo» needs a second click on the same button, because it would
-    /// wipe every entry and its audio; the age buttons act at once.
-    fn delete_history(&mut self, action: HistoryDelete, cx: &mut Context<Self>) {
-        let cleanup = match action {
-            HistoryDelete::OlderThan(days) => {
-                self.history_confirm_all = false;
-                HistoryCleanup::OlderThanDays(days)
-            }
-            HistoryDelete::All => {
-                if !self.history_confirm_all {
-                    self.history_confirm_all = true;
-                    info!("confirmación pendiente para borrar todo el historial");
-                    cx.notify();
-                    return;
-                }
-                self.history_confirm_all = false;
-                HistoryCleanup::Everything
-            }
-        };
-        info!(?cleanup, "limpieza del historial pedida");
-        let _ = self.commands.send(DriverCommand::DeleteHistory(cleanup));
+    /// S10: «Borrar historial…» opens the confirmation modal over the list;
+    /// nothing is deleted until the confirm button is pressed.
+    fn open_delete_modal(&mut self, cx: &mut Context<Self>) {
+        self.close_history_modal(cx);
+        self.delete_modal = Some(HistoryDeleteRange::default());
+        cx.notify();
+    }
+
+    /// S10: a click in the delete modal. Only «Borrar N entradas» sends the
+    /// cleanup; choosing a range or cancelling leaves everything untouched.
+    fn on_delete_click(&mut self, click: DeleteModalClick, cx: &mut Context<Self>) {
+        let decision = delete_modal_click(self.delete_modal, &self.state.cleanup_counts, click);
+        self.delete_modal = decision.open;
+        if let Some(cleanup) = decision.cleanup {
+            info!(?cleanup, "limpieza del historial confirmada");
+            let _ = self.commands.send(DriverCommand::DeleteHistory(cleanup));
+        }
         cx.notify();
     }
 
     fn apply_settings(&mut self, value: SettingsValue) {
-        self.history_confirm_all = false;
         let command = match value {
             SettingsValue::AutoCopy(enabled) => DriverCommand::SetAutoCopy(enabled),
             SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
@@ -603,8 +601,6 @@ impl DictationView {
     }
 
     fn copy_history_entry(&mut self, id: i64, cx: &mut Context<Self>) {
-        // Any action other than the second «Todo» click cancels its confirmation.
-        self.history_confirm_all = false;
         let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
             return;
         };
@@ -624,7 +620,8 @@ impl DictationView {
     /// Rediseño S9: «Ver» opens the entry in a modal over «Historial», with
     /// the full text ready to edit and copy.
     fn view_history_entry(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.history_confirm_all = false;
+        // S10/S9: the two modals never share the screen.
+        self.delete_modal = None;
         self.close_history_modal(cx);
         let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
             return;
@@ -769,6 +766,140 @@ impl DictationView {
         )
     }
 
+    /// S10: the «Borrar historial…» modal. The ranges only choose; the confirm
+    /// button names the count and is the only click that deletes anything.
+    fn delete_modal_overlay(&self, selected: HistoryDeleteRange, cx: &mut Context<Self>) -> AnyElement {
+        let view = delete_modal_view(selected, &self.state.cleanup_counts);
+        let mut ranges = div().flex().flex_col().gap(px(2.)).mt(px(12.));
+        for choice in view.ranges {
+            let range = choice.range;
+            let dot = div()
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .bg(if choice.selected {
+                    palette::accent()
+                } else {
+                    palette::line_strong()
+                });
+            let option = div()
+                .id(format!("historial-borrar-rango-{range:?}"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if choice.selected {
+                    palette::text()
+                } else {
+                    palette::muted()
+                })
+                .hover(|style| style.bg(rgba(0xffffff0d)).text_color(palette::text()))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.on_delete_click(DeleteModalClick::Range(range), cx);
+                    }),
+                )
+                .child(dot)
+                .child(div().child(choice.label));
+            ranges = ranges.child(if choice.selected {
+                option.bg(palette::glass_selected())
+            } else {
+                option
+            });
+        }
+        let confirm = if view.confirm_enabled {
+            button(
+                "historial-borrar-confirmar".to_string(),
+                view.confirm_label.clone(),
+                ButtonKind::Danger,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.on_delete_click(DeleteModalClick::Confirm, cx);
+                }),
+            )
+            .into_any_element()
+        } else {
+            // S10: with nothing to delete the button reads «Nada que borrar»
+            // and cannot be pressed.
+            div()
+                .id("historial-borrar-confirmar")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(36.))
+                .px(px(16.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgba(0xff6b6b40))
+                .bg(rgba(0xff3b4e14))
+                .text_color(rgba(0xffc9c980))
+                .child(view.confirm_label.clone())
+                .into_any_element()
+        };
+        let actions = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(8.))
+            .mt(px(14.))
+            .child(button(
+                "historial-borrar-cancelar".to_string(),
+                "Cancelar".to_string(),
+                ButtonKind::Neutral,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    this.on_delete_click(DeleteModalClick::Cancel, cx);
+                }),
+            ))
+            .child(confirm);
+        let card = glass_card()
+            .id("historial-borrar")
+            .w_full()
+            .max_w(px(420.))
+            .bg(palette::modal())
+            .px(px(18.))
+            .py(px(16.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(view.title.clone()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette::muted())
+                    .mt(px(4.))
+                    .child("Elegí qué entradas borrar; sus audios se borran con ellas."),
+            )
+            .child(ranges)
+            .child(actions);
+        div()
+            .id("historial-borrar-fondo")
+            .absolute()
+            .top(px(TITLE_BAR_HEIGHT))
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(rgba(0x00000099))
+            // S10: clicking outside closes the modal and deletes nothing.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.on_delete_click(DeleteModalClick::Cancel, cx);
+                }),
+            )
+            .child(card)
+            .into_any_element()
+    }
+
     /// Starts the single feedback timer; no continuous redraws (S9). The new
     /// `copy_count` gives the check a fresh id, so its animation plays again.
     fn show_copy_feedback(&mut self, cx: &mut Context<Self>) {
@@ -784,7 +915,6 @@ impl DictationView {
     }
 
     fn perform(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.history_confirm_all = false;
         match action {
             Action::Grab | Action::Stop => self.toggle(),
             Action::Retry => self.retry(),
@@ -833,8 +963,15 @@ impl Render for DictationView {
             )
             .children(
                 self.history_modal
-                    .filter(|_| view.tab == Tab::History)
+                    .filter(|_| view.tab == Tab::History && self.delete_modal.is_none())
                     .and_then(|id| self.history_modal(id, cx)),
+            )
+            // S10: the delete modal shares the History tab with «Ver»; only one
+            // of the two is ever open.
+            .children(
+                self.delete_modal
+                    .filter(|_| view.tab == Tab::History)
+                    .map(|selected| self.delete_modal_overlay(selected, cx)),
             )
     }
 }
@@ -1476,12 +1613,7 @@ impl DictationView {
 
     /// Rediseño S4: the «Historial» tab, one glass card with the list.
     fn history_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let view = history_view(
-            true,
-            &self.state.history,
-            |path| path.exists(),
-            self.history_confirm_all,
-        );
+        let view = history_view(true, &self.state.history, |path| path.exists());
         let title = div()
             .flex()
             .flex_row()
@@ -1510,30 +1642,15 @@ impl DictationView {
                 )
                 .into_any_element();
         }
-        let mut delete_row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .child(div().text_sm().text_color(palette::muted()).child(view.delete_label));
-        for delete_button in view.delete_buttons {
-            let action = delete_button.action;
-            delete_row = delete_row.child(button(
-                format!("historial-borrar-{action:?}"),
-                delete_button.label,
-                if matches!(action, HistoryDelete::All) {
-                    ButtonKind::Danger
-                } else {
-                    ButtonKind::Neutral
-                },
-                true,
-                cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
-                    this.delete_history(action, cx);
-                }),
-            ));
-        }
-        header = header.child(delete_row);
+        // S10: one button; the confirmation modal carries the ranges and the
+        // count, so the row no longer looks like a set of filters.
+        header = header.child(button(
+            "historial-borrar-abrir".to_string(),
+            "Borrar historial…".to_string(),
+            ButtonKind::Danger,
+            true,
+            cx.listener(|this, _: &MouseUpEvent, _window, cx| this.open_delete_modal(cx)),
+        ));
         card = card.child(header);
         let mut list = div().flex().flex_col().mt(px(12.));
         for (index, row) in view.rows.into_iter().enumerate() {

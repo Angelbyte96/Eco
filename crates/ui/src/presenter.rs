@@ -7,8 +7,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use eco_core::{
-    Acceleration, AudioRetention, DictationState, HistoryItem, HistoryRetention, Language,
-    MicrophoneInfo, ModelStatus, Settings, UserError, format_size,
+    Acceleration, AudioRetention, DictationState, HistoryCleanup, HistoryCleanupCounts,
+    HistoryItem, HistoryRetention, Language, MicrophoneInfo, ModelStatus, Settings, UserError,
+    format_size,
 };
 
 /// A button the user can press.
@@ -110,6 +111,9 @@ pub struct UiState {
     /// S6: bytes of the audios the manual button can delete.
     pub audio_usage: Option<u64>,
     pub history: Vec<HistoryItem>,
+    /// S10: entries each range of the delete modal would remove, planned by the
+    /// driver with the same rule as the real cleanup.
+    pub cleanup_counts: HistoryCleanupCounts,
     /// True while the editor shows an old dictation from the history list.
     pub history_editing: bool,
     /// Rediseño S7: the last [`METER_BARS`] level readings, oldest first.
@@ -130,6 +134,7 @@ impl Default for UiState {
             devices: Vec::new(),
             audio_usage: None,
             history: Vec::new(),
+            cleanup_counts: HistoryCleanupCounts::default(),
             history_editing: false,
             level_history: Vec::new(),
         }
@@ -547,57 +552,22 @@ pub struct HistoryRow {
     pub edited: String,
 }
 
-/// A cleanup the history panel can request (S4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoryDelete {
-    /// Delete entries older than N days (calendar days, like the audio cleanup).
-    OlderThan(u32),
-    /// Delete every entry; the view asks for a second click first.
-    All,
-}
-
-/// One button of the «Borrar:» row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryDeleteButton {
-    pub label: String,
-    pub action: HistoryDelete,
-}
-
-/// The history panel: the cleanup row plus a plain list with Ver/Copiar per row.
+/// The history panel: a plain list with Ver/Copiar per row.
+///
+/// S10: the cleanup moved to the «Borrar historial…» modal, so the list never
+/// deletes anything by itself and offers no per-range buttons.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryView {
     pub visible: bool,
     pub rows: Vec<HistoryRow>,
-    /// S4: «Borrar:» with «1 día»/«7 días»/«30 días»/«Todo».
-    pub delete_label: String,
-    pub delete_buttons: Vec<HistoryDeleteButton>,
 }
 
 /// Computes the history panel.
-///
-/// `confirming_all` is true after the first click on «Todo»: the destructive
-/// button then reads «¿Seguro? Borrar todo» so a second click deletes (S4).
 pub fn history_view(
     open: bool,
     items: &[HistoryItem],
     audio_present: impl Fn(&Path) -> bool,
-    confirming_all: bool,
 ) -> HistoryView {
-    let mut delete_buttons: Vec<HistoryDeleteButton> = [1_u32, 7, 30]
-        .into_iter()
-        .map(|days| HistoryDeleteButton {
-            label: format!("{days} {}", if days == 1 { "día" } else { "días" }),
-            action: HistoryDelete::OlderThan(days),
-        })
-        .collect();
-    delete_buttons.push(HistoryDeleteButton {
-        label: if confirming_all {
-            "¿Seguro? Borrar todo".to_string()
-        } else {
-            "Todo".to_string()
-        },
-        action: HistoryDelete::All,
-    });
     HistoryView {
         visible: open,
         rows: items
@@ -619,8 +589,162 @@ pub fn history_view(
                 },
             })
             .collect(),
-        delete_label: "Borrar:".to_string(),
-        delete_buttons,
+    }
+}
+
+/// S10: one range of the «Borrar historial…» modal, in drawing order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HistoryDeleteRange {
+    /// Entries older than one calendar day.
+    #[default]
+    MoreThanOneDay,
+    /// Entries older than seven calendar days.
+    MoreThanSevenDays,
+    /// Entries older than thirty calendar days.
+    MoreThanThirtyDays,
+    /// Every entry, unparsable dates included.
+    Everything,
+}
+
+impl HistoryDeleteRange {
+    /// In the order the modal draws the choices.
+    pub const ALL: [Self; 4] = [
+        Self::MoreThanOneDay,
+        Self::MoreThanSevenDays,
+        Self::MoreThanThirtyDays,
+        Self::Everything,
+    ];
+
+    /// S10: the labels read as ranges of age, not as filters (L6 item 4).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MoreThanOneDay => "más de 1 día",
+            Self::MoreThanSevenDays => "más de 7 días",
+            Self::MoreThanThirtyDays => "más de 30 días",
+            Self::Everything => "Todo",
+        }
+    }
+
+    /// The cleanup this range asks the driver for: the same calendar-day rule
+    /// as the audio cleanup (S4).
+    pub fn cleanup(self) -> HistoryCleanup {
+        match self {
+            Self::MoreThanOneDay => HistoryCleanup::OlderThanDays(1),
+            Self::MoreThanSevenDays => HistoryCleanup::OlderThanDays(7),
+            Self::MoreThanThirtyDays => HistoryCleanup::OlderThanDays(30),
+            Self::Everything => HistoryCleanup::Everything,
+        }
+    }
+
+    /// Entries the driver planned for this range (S10: «Borrar N entradas»).
+    pub fn count(self, counts: &HistoryCleanupCounts) -> usize {
+        match self {
+            Self::MoreThanOneDay => counts.older_than_1_day,
+            Self::MoreThanSevenDays => counts.older_than_7_days,
+            Self::MoreThanThirtyDays => counts.older_than_30_days,
+            Self::Everything => counts.everything,
+        }
+    }
+}
+
+/// S10: one range choice of the delete modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryDeleteChoice {
+    pub label: String,
+    pub range: HistoryDeleteRange,
+    pub selected: bool,
+}
+
+/// S10: what the «Borrar historial…» modal draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteModalView {
+    pub title: String,
+    pub ranges: Vec<HistoryDeleteChoice>,
+    /// Entries the selected range would delete, as the driver planned them.
+    pub count: usize,
+    pub confirm_label: String,
+    /// False with 0 entries: the confirm button is shown disabled.
+    pub confirm_enabled: bool,
+}
+
+/// S10: «Borrar N entradas», «Borrar 1 entrada», or «Nada que borrar».
+pub fn delete_confirm_label(count: usize) -> String {
+    match count {
+        0 => "Nada que borrar".to_string(),
+        1 => "Borrar 1 entrada".to_string(),
+        count => format!("Borrar {count} entradas"),
+    }
+}
+
+/// Computes the delete modal for the selected range and the driver's counts.
+pub fn delete_modal_view(
+    selected: HistoryDeleteRange,
+    counts: &HistoryCleanupCounts,
+) -> DeleteModalView {
+    let count = selected.count(counts);
+    DeleteModalView {
+        title: "Borrar historial".to_string(),
+        ranges: HistoryDeleteRange::ALL
+            .iter()
+            .map(|range| HistoryDeleteChoice {
+                label: range.label().to_string(),
+                range: *range,
+                selected: *range == selected,
+            })
+            .collect(),
+        count,
+        confirm_label: delete_confirm_label(count),
+        confirm_enabled: count > 0,
+    }
+}
+
+/// S10: a click inside the delete modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteModalClick {
+    /// Chooses the range; nothing is deleted.
+    Range(HistoryDeleteRange),
+    /// «Borrar N entradas»: the only click that deletes.
+    Confirm,
+    /// «Cancelar» or the backdrop: closes and deletes nothing.
+    Cancel,
+}
+
+/// S10: the modal after a click: the range still selected and the cleanup to
+/// send, when the click was the confirmation and there is something to delete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteModalDecision {
+    pub open: Option<HistoryDeleteRange>,
+    pub cleanup: Option<HistoryCleanup>,
+}
+
+/// Decides what a click in the delete modal does (S10).
+///
+/// Choosing a range, cancelling or clicking outside never sends a cleanup, and
+/// neither does the confirm button when the chosen range would delete nothing.
+pub fn delete_modal_click(
+    open: Option<HistoryDeleteRange>,
+    counts: &HistoryCleanupCounts,
+    click: DeleteModalClick,
+) -> DeleteModalDecision {
+    let Some(selected) = open else {
+        return DeleteModalDecision {
+            open: None,
+            cleanup: None,
+        };
+    };
+    match click {
+        DeleteModalClick::Range(range) => DeleteModalDecision {
+            open: Some(range),
+            cleanup: None,
+        },
+        DeleteModalClick::Cancel => DeleteModalDecision {
+            open: None,
+            cleanup: None,
+        },
+        DeleteModalClick::Confirm => DeleteModalDecision {
+            open: None,
+            cleanup: (selected.count(counts) > 0).then(|| selected.cleanup()),
+        },
     }
 }
 
@@ -1201,7 +1325,7 @@ mod tests {
                 edited: false,
             },
         ];
-        let view = history_view(true, &items, |path| path.ends_with("presente.wav"), false);
+        let view = history_view(true, &items, |path| path.ends_with("presente.wav"));
         assert_eq!(view.rows[0].audio, "sin audio");
         assert!(view.rows[1].audio.is_empty());
     }
@@ -1216,7 +1340,7 @@ mod tests {
             text: format!("{}\nsegunda línea", "a".repeat(120)),
             edited: false,
         }];
-        let view = history_view(true, &items, |_| true, false);
+        let view = history_view(true, &items, |_| true);
         assert!(view.visible);
         assert_eq!(view.rows.len(), 1);
         let row = &view.rows[0];
@@ -1256,59 +1380,98 @@ mod tests {
         );
     }
 
-    #[test]
-    fn history_offers_deleting_by_age_and_everything() {
-        let items = vec![HistoryItem {
-            id: 7,
-            created_at: "2026-12-13T21:15:00-03:00".into(),
-            duration: Duration::from_secs(60),
-            audio_path: "/tmp/a.wav".into(),
-            text: "texto".into(),
-            edited: false,
-        }];
-        let view = history_view(true, &items, |_| true, false);
-        // Rediseño S4: the card is already titled «Historial».
-        assert_eq!(view.delete_label, "Borrar:");
-        assert_eq!(
-            view.delete_buttons
-                .iter()
-                .map(|button| button.label.as_str())
-                .collect::<Vec<_>>(),
-            vec!["1 día", "7 días", "30 días", "Todo"]
-        );
-        assert_eq!(
-            view.delete_buttons
-                .iter()
-                .map(|button| button.action)
-                .collect::<Vec<_>>(),
-            vec![
-                HistoryDelete::OlderThan(1),
-                HistoryDelete::OlderThan(7),
-                HistoryDelete::OlderThan(30),
-                HistoryDelete::All,
-            ]
-        );
+    /// S10: the counts the driver planned for each range of the delete modal.
+    fn counts(one: usize, seven: usize, thirty: usize, everything: usize) -> HistoryCleanupCounts {
+        HistoryCleanupCounts {
+            older_than_1_day: one,
+            older_than_7_days: seven,
+            older_than_30_days: thirty,
+            everything,
+        }
     }
 
     #[test]
-    fn the_delete_everything_button_asks_before_deleting() {
-        let items = vec![HistoryItem {
-            id: 7,
-            created_at: "2026-12-13T21:15:00-03:00".into(),
-            duration: Duration::from_secs(60),
-            audio_path: "/tmp/a.wav".into(),
-            text: "texto".into(),
-            edited: false,
-        }];
-        let view = history_view(true, &items, |_| true, true);
+    fn the_delete_modal_offers_the_four_ranges_with_the_selected_one_marked() {
+        // S10: the ranges read as ages, not as filters, and one is selected.
+        let view = delete_modal_view(HistoryDeleteRange::MoreThanSevenDays, &counts(1, 2, 3, 4));
+        assert_eq!(view.title, "Borrar historial");
+        let options: Vec<(&str, HistoryDeleteRange, bool)> = view
+            .ranges
+            .iter()
+            .map(|range| (range.label.as_str(), range.range, range.selected))
+            .collect();
         assert_eq!(
-            view.delete_buttons.last().expect("botón Todo").label,
-            "¿Seguro? Borrar todo"
+            options,
+            vec![
+                ("más de 1 día", HistoryDeleteRange::MoreThanOneDay, false),
+                ("más de 7 días", HistoryDeleteRange::MoreThanSevenDays, true),
+                ("más de 30 días", HistoryDeleteRange::MoreThanThirtyDays, false),
+                ("Todo", HistoryDeleteRange::Everything, false),
+            ]
         );
-        assert_eq!(
-            view.delete_buttons.last().expect("botón Todo").action,
-            HistoryDelete::All
+        // S10: the confirm button names the entries the chosen range would delete.
+        assert_eq!(view.count, 2);
+        assert_eq!(view.confirm_label, "Borrar 2 entradas");
+        assert!(view.confirm_enabled);
+    }
+
+    #[test]
+    fn the_confirm_button_counts_the_entries_with_the_singular_and_the_empty_case() {
+        // S10: «Borrar 1 entrada», «Borrar 3 entradas», «Nada que borrar» con 0.
+        assert_eq!(delete_confirm_label(0), "Nada que borrar");
+        assert_eq!(delete_confirm_label(1), "Borrar 1 entrada");
+        assert_eq!(delete_confirm_label(3), "Borrar 3 entradas");
+        let empty = delete_modal_view(HistoryDeleteRange::MoreThanOneDay, &counts(0, 7, 30, 100));
+        assert_eq!(empty.count, 0);
+        assert_eq!(empty.confirm_label, "Nada que borrar");
+        assert!(!empty.confirm_enabled, "sin entradas no hay nada que confirmar");
+        let three = delete_modal_view(HistoryDeleteRange::MoreThanThirtyDays, &counts(0, 7, 30, 100));
+        assert_eq!(three.confirm_label, "Borrar 30 entradas");
+        assert!(three.confirm_enabled);
+    }
+
+    #[test]
+    fn only_the_confirm_click_sends_a_cleanup_and_only_when_there_is_something() {
+        // S10: elegir un rango no borra nada, Cancelar tampoco, y un clic con el
+        // modal cerrado tampoco.
+        let counts = counts(2, 3, 0, 5);
+        let open = Some(HistoryDeleteRange::MoreThanOneDay);
+        for range in HistoryDeleteRange::ALL {
+            let decision = delete_modal_click(open, &counts, DeleteModalClick::Range(range));
+            assert_eq!(decision.open, Some(range), "el rango queda seleccionado");
+            assert_eq!(decision.cleanup, None, "elegir un rango no borra nada");
+        }
+        let cancel = delete_modal_click(open, &counts, DeleteModalClick::Cancel);
+        assert_eq!(cancel.open, None);
+        assert_eq!(cancel.cleanup, None);
+
+        let week = delete_modal_click(
+            Some(HistoryDeleteRange::MoreThanSevenDays),
+            &counts,
+            DeleteModalClick::Confirm,
         );
+        assert_eq!(week.open, None, "confirmar cierra el modal");
+        assert_eq!(week.cleanup, Some(HistoryCleanup::OlderThanDays(7)));
+        let all = delete_modal_click(
+            Some(HistoryDeleteRange::Everything),
+            &counts,
+            DeleteModalClick::Confirm,
+        );
+        assert_eq!(all.cleanup, Some(HistoryCleanup::Everything));
+
+        // Con 0 entradas el botón está deshabilitado: no se envía ningún comando.
+        let empty = delete_modal_click(
+            Some(HistoryDeleteRange::MoreThanThirtyDays),
+            &counts,
+            DeleteModalClick::Confirm,
+        );
+        assert_eq!(empty.open, None);
+        assert_eq!(empty.cleanup, None);
+
+        // Un clic con el modal cerrado no hace nada.
+        let closed = delete_modal_click(None, &counts, DeleteModalClick::Confirm);
+        assert_eq!(closed.open, None);
+        assert_eq!(closed.cleanup, None);
     }
 
     #[test]
@@ -1340,7 +1503,7 @@ mod tests {
             text: "texto".into(),
             edited,
         };
-        let view = history_view(true, &[item(1, true), item(2, false)], |_| true, false);
+        let view = history_view(true, &[item(1, true), item(2, false)], |_| true);
         assert_eq!(view.rows[0].edited, "editado");
         assert_eq!(view.rows[1].edited, "");
     }

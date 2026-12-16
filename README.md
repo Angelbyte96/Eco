@@ -139,13 +139,15 @@ compilaciones con `cuda` y «Copia automática» si está activada):
   abre un modal con el texto completo para corregirlo y **Copiar**; al copiar o **Cerrar**, si el
   texto cambió se guarda en su entrada y la fila muestra la marca «editado». Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
-- **Limpieza del historial**: en **Historial**, la fila **Borrar:** borra las entradas
-  anteriores a «1 día», «7 días» o «30 días» (mismo criterio de días calendario que los audios: el
-  13, «1 día» borra el 12 y anteriores y conserva el 13) y **Todo**, que borra todas. Al borrar una
-  entrada se borra también su WAV con las mismas reglas: solo archivos dentro de `recordings/` y sin
-  seguir enlaces; un archivo guardado fuera de esa carpeta se conserva, pero la entrada se borra
-  igual. «Todo» pide confirmación: el botón pasa a «¿Seguro? Borrar todo» y hace falta un segundo
-  clic; tocar otro botón o cambiar de pestaña la cancela. En **Ajustes**, «Conservar historial» ofrece
+- **Limpieza del historial**: en **Historial**, **Borrar historial…** abre un modal sobre la lista
+  para elegir el rango: «más de 1 día», «más de 7 días», «más de 30 días» o «Todo» (mismo criterio de
+  días calendario que los audios: el 13, «más de 1 día» borra el 12 y anteriores y conserva el 13).
+  El rango solo se elige; el botón de confirmación dice cuántas entradas borraría («Borrar 1
+  entrada», «Borrar N entradas», y con 0 «Nada que borrar», deshabilitado) y no se borra nada hasta
+  pulsarlo. **Cancelar**, un clic fuera del modal o cambiar de pestaña lo cierran sin tocar el
+  historial. Al borrar una entrada se borra también su WAV con las mismas reglas: solo archivos
+  dentro de `recordings/` y sin seguir enlaces; un archivo guardado fuera de esa carpeta se conserva,
+  pero la entrada se borra igual. En **Ajustes**, «Conservar historial» ofrece
   «1 día», «7 días», «30 días» o «Nunca» (predeterminado: el historial no se limpia solo; un
   `settings.json` viejo sin ese campo usa «Nunca»). La limpieza automática corre al arrancar y
   después de cada dictado guardado; nunca borra la entrada ni el audio de un dictado en curso o en
@@ -368,7 +370,9 @@ Probalo a mano, en orden:
 4. Abrí **Ver transcripción**, corregí una palabra y pulsá **Copiar**: el botón muestra el check animado y el
    texto corregido queda en el portapapeles.
 5. Abrí **Historial**: el dictado aparece primero, con fecha, duración y el texto corregido; **Ver** lo
-   abre en un modal (corregilo y cerrá: la fila dice «editado») y **Copiar** lo copia.
+   abre en un modal (corregilo y cerrá: la fila dice «editado») y **Copiar** lo copia. **Borrar
+   historial…** abre el modal de limpieza: elegí un rango y comprobá el número de entradas que
+   anuncia; **Cancelar** no borra nada.
 6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar» y repetí un dictado corto: el texto
    queda copiado sin pulsar nada.
 7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
