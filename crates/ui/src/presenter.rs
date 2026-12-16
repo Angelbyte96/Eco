@@ -498,6 +498,16 @@ pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
     chips
 }
 
+/// Rediseño S4: the «Copiar» button of history row `id`; only the row copied
+/// last reads «Copiado ✓», and only while the feedback lasts.
+pub fn history_copy_label(copied_entry: Option<i64>, copied: bool, id: i64) -> &'static str {
+    if copied && copied_entry == Some(id) {
+        "Copiado ✓"
+    } else {
+        "Copiar"
+    }
+}
+
 /// One row of the history list (S12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
@@ -520,7 +530,7 @@ pub enum HistoryDelete {
     All,
 }
 
-/// One button of the «Borrar historial:» row.
+/// One button of the «Borrar:» row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryDeleteButton {
     pub label: String,
@@ -532,7 +542,7 @@ pub struct HistoryDeleteButton {
 pub struct HistoryView {
     pub visible: bool,
     pub rows: Vec<HistoryRow>,
-    /// S4: «Borrar historial:» with «1 día»/«7 días»/«30 días»/«Todo».
+    /// S4: «Borrar:» with «1 día»/«7 días»/«30 días»/«Todo».
     pub delete_label: String,
     pub delete_buttons: Vec<HistoryDeleteButton>,
 }
@@ -578,7 +588,7 @@ pub fn history_view(
                 },
             })
             .collect(),
-        delete_label: "Borrar historial:".to_string(),
+        delete_label: "Borrar:".to_string(),
         delete_buttons,
     }
 }
@@ -1222,7 +1232,8 @@ mod tests {
             text: "texto".into(),
         }];
         let view = history_view(true, &items, |_| true, false);
-        assert_eq!(view.delete_label, "Borrar historial:");
+        // Rediseño S4: the card is already titled «Historial».
+        assert_eq!(view.delete_label, "Borrar:");
         assert_eq!(
             view.delete_buttons
                 .iter()
@@ -1273,5 +1284,72 @@ mod tests {
         let view = present(&state);
         assert_eq!(view.progress, Some(100));
         assert_eq!(view.status, "Transcribiendo… 100 %");
+    }
+
+    #[test]
+    fn a_copied_history_row_says_copiado_while_the_feedback_lasts() {
+        // Rediseño S4: only the row that was copied shows «Copiado ✓».
+        assert_eq!(history_copy_label(Some(7), true, 7), "Copiado ✓");
+        assert_eq!(history_copy_label(Some(7), true, 8), "Copiar");
+        assert_eq!(history_copy_label(Some(7), false, 7), "Copiar");
+        assert_eq!(history_copy_label(None, true, 7), "Copiar");
+    }
+
+    #[test]
+    fn only_the_auto_copy_row_is_a_switch() {
+        // Rediseño S5.
+        let view = settings_view(&Settings::default(), true, &[], None);
+        let switches: Vec<&str> = view
+            .rows
+            .iter()
+            .filter(|row| {
+                row.choices
+                    .iter()
+                    .all(|choice| matches!(choice.value, SettingsValue::AutoCopy(_)))
+            })
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(switches, vec!["Copiar automáticamente al terminar"]);
+    }
+
+    #[test]
+    fn chips_never_name_the_acceleration_without_cuda() {
+        // Rediseño S3.
+        let settings = Settings {
+            acceleration: Acceleration::Gpu,
+            auto_copy: true,
+            ..Settings::default()
+        };
+        assert_eq!(settings_chips(&settings, false), vec!["Español", "Copia automática"]);
+    }
+
+    #[test]
+    fn the_copy_feedback_shows_for_an_opened_history_entry() {
+        // Rediseño S3.
+        let state = UiState {
+            history_editing: true,
+            copied: true,
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert!(view.transcript_visible);
+        assert_eq!(view.copy_label.as_deref(), Some("Copiado ✓"));
+    }
+
+    #[test]
+    fn copy_is_offered_exactly_when_the_transcript_card_is_shown() {
+        // Rediseño S3: «Copiar» lives in the transcript card.
+        for dictation in [
+            DictationState::Idle,
+            DictationState::Recording,
+            DictationState::Transcribing { progress: 50 },
+            ready("hola"),
+        ] {
+            let view = present(&UiState {
+                dictation,
+                ..UiState::default()
+            });
+            assert_eq!(view.has(Action::Copy), view.transcript_visible);
+        }
     }
 }

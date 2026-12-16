@@ -132,11 +132,12 @@ compilaciones con `cuda` y «Copia automática» si está activada):
   botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
 - **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
   ventana está tapada o en otra pantalla del escritorio.
-- **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. **Ver**
+- **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar** (la fila
+  copiada muestra **Copiado ✓** durante ~2 s). **Ver**
   abre el texto en la tarjeta **Transcripción** de **Dictar**; al copiarlo o cambiar de pestaña, la
   edición se guarda en su entrada. Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
-- **Limpieza del historial**: en **Historial**, la fila **Borrar historial:** borra las entradas
+- **Limpieza del historial**: en **Historial**, la fila **Borrar:** borra las entradas
   anteriores a «1 día», «7 días» o «30 días» (mismo criterio de días calendario que los audios: el
   13, «1 día» borra el 12 y anteriores y conserva el 13) y **Todo**, que borra todas. Al borrar una
   entrada se borra también su WAV con las mismas reglas: solo archivos dentro de `recordings/` y sin

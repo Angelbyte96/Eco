@@ -25,7 +25,8 @@ use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
     Action, HistoryDelete, Presentation, SettingsGroup, SettingsRow, SettingsValue, Tab, Tone,
-    UiSection, UiState, format_mmss, history_view, present, settings_chips, settings_view,
+    UiSection, UiState, format_mmss, history_copy_label, history_view, present, settings_chips,
+    settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
 
@@ -294,6 +295,8 @@ struct DictationView {
     history_id: Option<i64>,
     /// One-shot timer that clears the "Copiado ✓" feedback.
     copy_feedback: Option<Task<()>>,
+    /// Rediseño S4: the history row whose «Copiar» shows «Copiado ✓».
+    copied_entry: Option<i64>,
     /// S4: first click on «Todo» arms the destructive button for a second click.
     history_confirm_all: bool,
     /// S2/S3: the top-bar indicator, kept in step with the dictation state.
@@ -329,6 +332,7 @@ impl DictationView {
             notifier: notifier(),
             history_id: None,
             copy_feedback: None,
+            copied_entry: None,
             history_confirm_all: false,
             tray: channels.tray,
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
@@ -551,7 +555,10 @@ impl DictationView {
             "copiando la transcripción editada"
         );
         match self.clipboard.set_text(&text) {
-            Ok(()) => self.show_copy_feedback(cx),
+            Ok(()) => {
+                self.copied_entry = None;
+                self.show_copy_feedback(cx);
+            }
             Err(err) => {
                 warn!(error = %err, "no se pudo copiar");
                 self.state.notice = Some(err);
@@ -570,7 +577,10 @@ impl DictationView {
         };
         let text = item.text.clone();
         match self.clipboard.set_text(&text) {
-            Ok(()) => self.show_copy_feedback(cx),
+            Ok(()) => {
+                self.copied_entry = Some(id);
+                self.show_copy_feedback(cx);
+            }
             Err(err) => {
                 warn!(error = %err, "no se pudo copiar la entrada del historial");
                 self.state.notice = Some(err);
@@ -1360,7 +1370,7 @@ impl DictationView {
                 ))
                 .child(button(
                     format!("historial-copiar-{id}"),
-                    "Copiar".to_string(),
+                    history_copy_label(self.copied_entry, self.state.copied, id).to_string(),
                     ButtonKind::Neutral,
                     true,
                     cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
