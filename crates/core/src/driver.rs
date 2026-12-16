@@ -5,6 +5,7 @@
 //! state machine, the headless `eco serve` and the GPUI window all speak the
 //! same vocabulary. Nothing here touches audio, threads or a window.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -70,6 +71,10 @@ pub enum DriverEvent {
     Stopped,
     /// The full history, newest first (S12).
     History(Vec<HistoryItem>),
+    /// R3-004: audio files of the history that no longer exist, checked by
+    /// the driver each time it sends the history (always right after
+    /// [`DriverEvent::History`]) so the window never checks the disk per frame.
+    MissingAudio(HashSet<PathBuf>),
     /// S10: entries each range of the history delete modal would remove; the
     /// confirm button says «Borrar N entradas» before anything is deleted.
     HistoryCleanupPreview(HistoryCleanupCounts),

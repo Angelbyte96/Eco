@@ -142,6 +142,8 @@ pub fn spawn(
                 mode,
                 recording_started: None,
                 last_tick: Instant::now(),
+                #[cfg(test)]
+                history_reads: std::cell::Cell::new(0),
             }
             .run();
         })
@@ -225,6 +227,9 @@ struct Driver {
     mode: DriverMode,
     recording_started: Option<Instant>,
     last_tick: Instant,
+    /// Test-only count of full history reads (R4-001).
+    #[cfg(test)]
+    history_reads: std::cell::Cell<usize>,
 }
 
 impl Driver {
@@ -232,11 +237,9 @@ impl Driver {
         // S5: startup is one of the two automatic cleanup moments. Measuring
         // the size only reads metadata on the driver thread; deleting files
         // happens on the cleanup worker thread.
-        self.refresh_audio_usage();
-        self.cleanup_now(CleanupMode::Automatic);
         // S5: the history is cleaned automatically at startup too.
-        let history_retention = self.settings.history_retention;
-        self.cleanup_history(HistoryCleanup::Automatic(history_retention));
+        let items = self.history_items();
+        self.automatic_maintenance(items);
         loop {
             match self.commands.recv_timeout(POLL) {
                 Ok(command) => {
@@ -322,8 +325,10 @@ impl Driver {
         let Some(history) = &self.history else {
             return Err("el historial no está disponible".into());
         };
+        #[cfg(test)]
+        self.history_reads.set(self.history_reads.get() + 1);
         history.list().map_err(|err| {
-            warn!(error = %err, "no se pudo leer el historial para limpiar audios");
+            warn!(error = %err, "no se pudo leer el historial");
             format!("no se pudo leer el historial ({err})")
         })
     }
@@ -461,6 +466,20 @@ impl Driver {
         }
     }
 
+    /// S5/S6: the automatic cleanup moments (startup and after each saved
+    /// dictation) from one history read: refreshes «Audios: N», queues the old
+    /// audios and applies the history retention.
+    fn automatic_maintenance(&mut self, items: Result<Vec<HistoryItem>, String>) {
+        let candidates = self.audio_candidates_with(items.clone());
+        // S6: keep «Audios: N» current even when nothing is old enough to clean.
+        self.refresh_audio_usage_from(&candidates);
+        self.cleanup_with_candidates(CleanupMode::Automatic, candidates);
+        if let Ok(items) = items {
+            let history_retention = self.settings.history_retention;
+            self.cleanup_history_with(items, HistoryCleanup::Automatic(history_retention));
+        }
+    }
+
     /// S6: total size of the audios the manual button would delete right now.
     fn refresh_audio_usage(&mut self) {
         let candidates = self.audio_candidates();
@@ -498,6 +517,15 @@ impl Driver {
                 return;
             }
         };
+        self.cleanup_history_with(items, cleanup);
+    }
+
+    /// The history cleanup over an already read list (R4-001: the save path
+    /// reuses the read that refreshed the window).
+    fn cleanup_history_with(&mut self, items: Vec<HistoryItem>, cleanup: HistoryCleanup) {
+        if matches!(cleanup, HistoryCleanup::Automatic(HistoryRetention::Never)) {
+            return;
+        }
         let (plan, audio_problem) = self.history_plan(&items, cleanup);
         // S6: a manual action says when the audio set could not be inspected;
         // the rows are deleted anyway, because a kept file is not a kept entry.
@@ -591,6 +619,11 @@ impl Driver {
             "limpieza terminada"
         );
         let rows_failed = self.delete_history_rows(&outcome.history_ids);
+        // R3-004: «sin audio» comes from the driver, so deleted audios must
+        // refresh the list even when no row was deleted (which already did).
+        if outcome.deleted > 0 && (outcome.history_ids.is_empty() || rows_failed > 0) {
+            self.send_history();
+        }
         if outcome.manual {
             let notice = match (outcome.failed > 0, rows_failed > 0) {
                 (true, true) => Some(
@@ -682,28 +715,37 @@ impl Driver {
 
     /// Sends the full history, newest first (S12), and the delete preview (S10).
     fn send_history(&mut self) {
-        let Some(history) = &self.history else {
-            let _ = self.events.send(DriverEvent::History(Vec::new()));
-            let _ = self
-                .events
-                .send(DriverEvent::HistoryCleanupPreview(HistoryCleanupCounts::default()));
+        if self.history.is_none() {
+            self.publish_history(&[]);
             return;
-        };
-        match history.list() {
-            Ok(items) => {
-                let preview = self.history_cleanup_preview(&items);
-                let _ = self.events.send(DriverEvent::History(items));
-                let _ = self
-                    .events
-                    .send(DriverEvent::HistoryCleanupPreview(preview));
-            }
-            Err(err) => {
-                warn!(error = %err, "no se pudo leer el historial");
-                let _ = self
-                    .events
-                    .send(DriverEvent::Notice("No se pudo leer el historial.".into()));
-            }
         }
+        match self.history_items() {
+            Ok(items) => self.publish_history(&items),
+            Err(_) => self.warn_history_unreadable(),
+        }
+    }
+
+    /// Sends the list, the audios it references that no longer exist and the
+    /// delete-modal preview. R3-004: the existence check runs here, once per
+    /// history change, so the window never touches the disk while drawing.
+    fn publish_history(&mut self, items: &[HistoryItem]) {
+        let missing = items
+            .iter()
+            .filter(|item| !item.audio_path.exists())
+            .map(|item| item.audio_path.clone())
+            .collect();
+        let preview = self.history_cleanup_preview(items);
+        let _ = self.events.send(DriverEvent::History(items.to_vec()));
+        let _ = self.events.send(DriverEvent::MissingAudio(missing));
+        let _ = self
+            .events
+            .send(DriverEvent::HistoryCleanupPreview(preview));
+    }
+
+    fn warn_history_unreadable(&self) {
+        let _ = self
+            .events
+            .send(DriverEvent::Notice("No se pudo leer el historial.".into()));
     }
 
     /// S13: lists the microphones the selector can offer (sinks filtered out).
@@ -1227,14 +1269,15 @@ impl Driver {
             Ok(id) => {
                 info!(id, "dictado guardado en el historial");
                 let _ = self.events.send(DriverEvent::HistorySaved(id));
-                self.send_history();
-                // S6: keep «Audios: N» current even when nothing is old enough
-                // to clean automatically.
-                self.refresh_audio_usage();
-                // S5: the second automatic cleanup moment, for audios and rows.
-                self.cleanup_now(CleanupMode::Automatic);
-                let history_retention = self.settings.history_retention;
-                self.cleanup_history(HistoryCleanup::Automatic(history_retention));
+                // R4-001: one history read feeds the list, «Audios: N» (S6)
+                // and the second automatic cleanup moment (S5), instead of one
+                // full read for each of them.
+                let items = self.history_items();
+                match &items {
+                    Ok(items) => self.publish_history(items),
+                    Err(_) => self.warn_history_unreadable(),
+                }
+                self.automatic_maintenance(items);
             }
             Err(err) => {
                 warn!(error = %err, "no se pudo guardar el dictado en el historial");
@@ -1639,6 +1682,7 @@ mod tests {
                 mode: DriverMode::Ui,
                 recording_started: None,
                 last_tick: Instant::now(),
+                history_reads: std::cell::Cell::new(0),
             };
             Self {
                 driver,
@@ -2146,6 +2190,98 @@ mod tests {
         let mut expected = vec![inside, missing_inside];
         expected.sort();
         assert_eq!(planned, expected);
+        h.finish();
+    }
+
+    /// R4-001: one saved dictation reads the history once for the list, the
+    /// «Audios: N» size and both automatic cleanups.
+    #[test]
+    fn saving_a_dictation_reads_the_history_once() {
+        let mut h = Harness::new("one-read-after-save");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        h.driver.history = Some(history);
+        h.driver.settings.history_retention = HistoryRetention::ThirtyDays;
+        let current = h.driver.paths.recordings_dir.join("hoy.wav");
+        std::fs::write(&current, vec![0_u8; 16]).expect("audio de hoy");
+        h.driver.last_audio = Some(current.clone());
+        h.driver.last_duration = Some(Duration::ZERO);
+        h.driver.session.handle(Input::ModelLoaded);
+        h.driver.session.handle(Input::Toggle);
+        h.driver.session.handle(Input::Toggle);
+        h.driver
+            .session
+            .handle(Input::TranscriptionFinished("texto nuevo".into()));
+
+        h.driver.save_history();
+
+        assert_eq!(h.driver.history_reads.get(), 1);
+        let events: Vec<DriverEvent> = h.events.try_iter().collect();
+        let listed = events.iter().find_map(|event| match event {
+            DriverEvent::History(items) => Some(items.len()),
+            _ => None,
+        });
+        assert_eq!(listed, Some(1));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, DriverEvent::AudioUsage { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, DriverEvent::HistoryCleanupPreview(_)))
+        );
+        assert!(current.exists(), "el audio recién guardado no se borra");
+        h.finish();
+    }
+
+    /// R3-004: the driver says which history audios are gone, so the window
+    /// shows «sin audio» without checking the disk while drawing.
+    #[test]
+    fn the_history_is_sent_with_the_audios_that_no_longer_exist() {
+        let mut h = Harness::new("missing-audio");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let present = h.driver.paths.recordings_dir.join("presente.wav");
+        let gone = h.driver.paths.recordings_dir.join("borrado.wav");
+        std::fs::write(&present, b"wav").expect("audio presente");
+        insert_history(&history, &present, &days_ago(0), "uno");
+        insert_history(&history, &gone, &days_ago(0), "dos");
+        h.driver.history = Some(history);
+
+        h.driver.send_history();
+
+        let missing = h.events.try_iter().find_map(|event| match event {
+            DriverEvent::MissingAudio(paths) => Some(paths),
+            _ => None,
+        });
+        assert_eq!(missing, Some(HashSet::from([gone])));
+        h.finish();
+    }
+
+    /// R3-004: an audio-only cleanup deletes no row, so it must resend the
+    /// history for «sin audio» to appear.
+    #[test]
+    fn deleting_audios_without_rows_resends_the_missing_audio() {
+        let mut h = Harness::new("missing-after-cleanup");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let deleted = h.driver.paths.recordings_dir.join("viejo.wav");
+        insert_history(&history, &deleted, &days_ago(40), "viejo");
+        h.driver.history = Some(history);
+
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: false,
+            deleted: 1,
+            failed: 0,
+            deleted_bytes: 3,
+            history_ids: Vec::new(),
+            kept_rows: 0,
+        });
+
+        let missing = h.events.try_iter().find_map(|event| match event {
+            DriverEvent::MissingAudio(paths) => Some(paths),
+            _ => None,
+        });
+        assert_eq!(missing, Some(HashSet::from([deleted])));
         h.finish();
     }
 

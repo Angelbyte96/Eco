@@ -438,6 +438,7 @@ impl DictationView {
             DriverEvent::Model(status) => self.state.model = status,
             DriverEvent::Notice(message) => self.state.notice = Some(message),
             DriverEvent::History(items) => self.state.history = items,
+            DriverEvent::MissingAudio(paths) => self.state.missing_audio = paths,
             DriverEvent::HistoryCleanupPreview(counts) => self.state.cleanup_counts = counts,
             DriverEvent::HistorySaved(id) => self.history_id = Some(id),
             DriverEvent::Devices(devices) => self.state.devices = devices,
@@ -1796,7 +1797,9 @@ impl DictationView {
 
     /// Rediseño S4: the «Historial» tab, one glass card with the list.
     fn history_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let view = history_view(true, &self.state.history, |path| path.exists());
+        let view = history_view(true, &self.state.history, |path| {
+            !self.state.missing_audio.contains(path)
+        });
         let title = div()
             .flex()
             .flex_row()

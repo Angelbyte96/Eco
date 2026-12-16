@@ -113,6 +113,8 @@ pub struct UiState {
     /// S6: bytes of the audios the manual button can delete.
     pub audio_usage: Option<u64>,
     pub history: Vec<HistoryItem>,
+    /// R3-004: history audios the driver found missing («sin audio», S8).
+    pub missing_audio: std::collections::HashSet<std::path::PathBuf>,
     /// S10: entries each range of the delete modal would remove, planned by the
     /// driver with the same rule as the real cleanup.
     pub cleanup_counts: HistoryCleanupCounts,
@@ -136,6 +138,7 @@ impl Default for UiState {
             devices: Vec::new(),
             audio_usage: None,
             history: Vec::new(),
+            missing_audio: Default::default(),
             cleanup_counts: HistoryCleanupCounts::default(),
             history_editing: false,
             level_history: Vec::new(),
