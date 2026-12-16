@@ -111,23 +111,30 @@ del icono (**Ver transcripción**, **Historial** o **Ajustes**) o con **doble cl
 se **oculta al cerrarla con la ✕** de su barra superior interna (o Alt+F4):
 Eco sigue en la barra y el atajo sigue funcionando. **Salir** en el menú lo cierra por completo.
 
-La ventana muestra:
+La ventana tiene un estilo de **cristal**: tarjetas translúcidas con bordes finos sobre un fondo
+suave con los colores del logo (verde neón a cian). El fondo lo dibuja Eco mismo, ya difuminado,
+porque GPUI no desenfoca lo que queda detrás de un panel. En la barra superior están las pestañas
+**Dictar**, **Historial** y **Ajustes**; se ve una sola a la vez. **Historial** y **Ajustes** solo se
+pueden elegir en reposo o con el texto listo, y al empezar a grabar la ventana vuelve a **Dictar**.
 
-- **Listo**: botón **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
-- **Grabando**: punto rojo, cronómetro `mm:ss`, medidor de nivel del micrófono y botón **Detener**.
-  La grabación nunca se corta por silencio.
+La pestaña **Dictar** muestra una tarjeta con el estado, un botón redondo grande para grabar, el
+cronómetro, el medidor (o la barra de progreso) y los ajustes en uso (idioma, aceleración en
+compilaciones con `cuda` y «Copia automática» si está activada):
+
+- **Listo**: el botón dice **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
+- **Grabando**: punto rojo, el botón se pone rojo y dice **Detener**, cronómetro `mm:ss` y medidor de
+  nivel del micrófono. La grabación nunca se corta por silencio.
 - **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
-- **Listo ✓**: check, **Ver transcripción** y **Copiar**. El panel de transcripción es un editor
-  multilínea para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V);
-  lo editado es lo que copia el botón y queda guardado en el historial.
+- **Listo ✓**: aparece debajo la tarjeta **Transcripción** con **Copiar**. Es un editor multilínea
+  para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); lo editado
+  es lo que copia el botón y queda guardado en el historial.
 - **Copiar** deja el texto en el portapapeles (funciona en Wayland con `wayland-data-control`) y el
   botón muestra **Copiado ✓** durante ~2 s, sin redibujar la ventana en el medio.
 - **Notificación**: al terminar aparece «Transcripción lista» con una acción **Copiar**, útil si la
   ventana está tapada o en otra pantalla del escritorio.
-- **Ajustes** e **Historial** funcionan como pestañas: abrir una cierra la otra, y volver a tocar la
-  que está abierta la cierra.
-- **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. Al
-  corregir un texto y copiarlo/ocultarlo, la edición se guarda en su entrada. Si el WAV ya no existe,
+- **Historial**: lista de dictados (fecha, duración, audio y texto) con **Ver** y **Copiar**. **Ver**
+  abre el texto en la tarjeta **Transcripción** de **Dictar**; al copiarlo o cambiar de pestaña, la
+  edición se guarda en su entrada. Si el WAV ya no existe,
   la fila muestra «sin audio» y el texto se conserva.
 - **Limpieza del historial**: en **Historial**, la fila **Borrar historial:** borra las entradas
   anteriores a «1 día», «7 días» o «30 días» (mismo criterio de días calendario que los audios: el
@@ -135,14 +142,16 @@ La ventana muestra:
   entrada se borra también su WAV con las mismas reglas: solo archivos dentro de `recordings/` y sin
   seguir enlaces; un archivo guardado fuera de esa carpeta se conserva, pero la entrada se borra
   igual. «Todo» pide confirmación: el botón pasa a «¿Seguro? Borrar todo» y hace falta un segundo
-  clic; tocar otro botón o cerrar el panel la cancela. En **Ajustes**, «Conservar historial» ofrece
+  clic; tocar otro botón o cambiar de pestaña la cancela. En **Ajustes**, «Conservar historial» ofrece
   «1 día», «7 días», «30 días» o «Nunca» (predeterminado: el historial no se limpia solo; un
   `settings.json` viejo sin ese campo usa «Nunca»). La limpieza automática corre al arrancar y
   después de cada dictado guardado; nunca borra la entrada ni el audio de un dictado en curso o en
   transcripción, una fecha ilegible no se borra por antigüedad (sí con «Todo»), y un fallo se
   registra con `tracing` y, en las acciones manuales, muestra un aviso en español sin detener Eco.
   Después de borrar, la lista y «Audios: N» se actualizan.
-- **Ajustes**: «Copiar automáticamente al terminar» (apagado por defecto), selector de micrófono
+- **Ajustes**: tres tarjetas, **Dictado**, **Almacenamiento** y **Rendimiento** (esta última solo con
+  `cuda`), con las opciones como botones segmentados. «Copiar automáticamente al terminar» es un
+  interruptor (apagado por defecto); además hay selector de micrófono
   (por defecto, el del sistema; se filtran las salidas y monitores de PipeWire), «Idioma: Español /
   Inglés / Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca»
   (por defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con
@@ -182,27 +191,26 @@ puede grabar):
 
 - **Grabar** / **Detener**: primer ítem, la etiqueta sigue el estado. Queda deshabilitado mientras
   transcribe (el dictado anterior todavía se está procesando).
-- **Ver transcripción**: abre la transcripción (deshabilitado si no hay texto).
+- **Ver transcripción**: abre la ventana en **Dictar**, con la transcripción (deshabilitado si no hay texto).
 - **Copiar**: copia la transcripción (deshabilitado si no hay texto).
-- **Historial** y **Ajustes**: abren la ventana en esa sección.
+- **Historial** y **Ajustes**: abren la ventana en esa pestaña.
 - **Salir**: cierra Eco por completo.
 
-Además, **doble clic** (Activate) abre la ventana en la sección que tenía seleccionada; el **clic
+Además, **doble clic** (Activate) abre la ventana en la pestaña que tenía seleccionada; el **clic
 central** no hace nada. El atajo (`eco toggle-dictado`) graba y detiene sin abrir la ventana.
 
 ### Ventana
 
 - Al arrancar solo se ve el icono: la ventana no se abre hasta que la pedís desde el menú.
 - No tiene barra de título del sistema (GNOME en Wayland no la dibuja): Eco dibuja su propia
-  **barra superior interna**, del ancho de la ventana y pegada al borde de arriba, con «Eco · dictado
-  local» a la izquierda y tres botones a la derecha: **minimizar** (—), **maximizar/restaurar**
+  **barra superior interna**, del ancho de la ventana y pegada al borde de arriba, con el logo y «Eco
+  dictado local» a la izquierda, las pestañas en el centro y tres botones a la derecha: **minimizar** (—), **maximizar/restaurar**
   (▢ / ❐) y **cerrar** (✕, que se pone rojo al pasar el mouse).
-- Se arrastra desde cualquier punto de esa barra fuera de los tres botones (también desde el
-  encabezado del estado), y con el
+- Se arrastra desde cualquier punto de esa barra fuera de las pestañas y los tres botones, y con el
   botón derecho sobre ella se abre el menú de ventana del escritorio.
 - Al cerrarla con la **✕** (o Alt+F4) solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
   el próximo dictado se graba igual; para volver a verla usá el menú del icono, que la abre en la
-  sección que elijas (la transcripción, el historial o los ajustes) con el texto y el estado actual.
+  pestaña que elijas (Dictar, Historial o Ajustes) con el texto y el estado actual.
 - **Salir** en el menú (o `eco-ipc/1 quit` por el socket) termina Eco por completo: cierra la
   grabación abierta, guarda lo grabado y apaga el indicador.
 - La ventana declara `app_id = "eco"` para que GNOME la asocie al lanzador `eco.desktop`

@@ -16,14 +16,32 @@ use eco_core::{
 pub enum Action {
     Grab,
     Stop,
-    ShowTranscript,
-    HideTranscript,
     Copy,
     Retry,
     Dismiss,
     DownloadModels,
-    ToggleSettings,
-    ToggleHistory,
+}
+
+/// The three tabs of the top bar (S2); exactly one is shown at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Dictation,
+    History,
+    Settings,
+}
+
+impl Tab {
+    /// In the order the top bar draws them.
+    pub const ALL: [Self; 3] = [Self::Dictation, Self::History, Self::Settings];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dictation => "Dictar",
+            Self::History => "Historial",
+            Self::Settings => "Ajustes",
+        }
+    }
 }
 
 /// Visual tone of the card; the view maps it to colors.
@@ -47,6 +65,11 @@ pub struct Presentation {
     pub message: Option<String>,
     pub error: Option<String>,
     pub actions: Vec<Action>,
+    /// S2: the tab to draw; «Dictar» whenever the other tabs are unavailable.
+    pub tab: Tab,
+    /// S2: «Historial» and «Ajustes» can be selected (idle or ready only).
+    pub tabs_enabled: bool,
+    /// S3: the «Transcripción» card has text to show.
     pub transcript_visible: bool,
     pub download_visible: bool,
     pub download_percent: Option<u8>,
@@ -77,16 +100,15 @@ pub struct UiState {
     pub elapsed: Duration,
     pub level: f32,
     pub notice: Option<String>,
-    pub transcript_open: bool,
+    /// S2: the selected tab.
+    pub tab: Tab,
     /// True for ~2 s after a manual copy (S9).
     pub copied: bool,
     pub settings: Settings,
-    pub settings_open: bool,
     pub devices: Vec<MicrophoneInfo>,
     /// S6: bytes of the audios the manual button can delete.
     pub audio_usage: Option<u64>,
     pub history: Vec<HistoryItem>,
-    pub history_open: bool,
     /// True while the editor shows an old dictation from the history list.
     pub history_editing: bool,
 }
@@ -99,58 +121,30 @@ impl Default for UiState {
             elapsed: Duration::ZERO,
             level: 0.0,
             notice: None,
-            transcript_open: false,
+            tab: Tab::Dictation,
             copied: false,
             settings: Settings::default(),
-            settings_open: false,
             devices: Vec::new(),
             audio_usage: None,
             history: Vec::new(),
-            history_open: false,
             history_editing: false,
         }
     }
 }
 
-/// A section shown below the actions; only one is open at a time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    Settings,
-    History,
-}
-
 impl UiState {
-    /// Opens `panel` and closes the other one, or closes `panel` if it is
-    /// already open, so the sections behave as tabs.
-    pub fn toggle_panel(&mut self, panel: Panel) {
-        let open = match panel {
-            Panel::Settings => !self.settings_open,
-            Panel::History => !self.history_open,
-        };
-        if open {
-            self.open_panel(panel);
-        } else {
-            self.settings_open = false;
-            self.history_open = false;
-        }
+    /// Shows `tab`; selecting the open tab keeps it open (S2).
+    pub fn select_tab(&mut self, tab: Tab) {
+        self.tab = tab;
     }
 
-    /// Opens `panel` and closes the other one; opening it twice keeps it open.
-    ///
-    /// The tray opens a section every time its line is clicked, so it must not
-    /// behave like the tab buttons (T4).
-    pub fn open_panel(&mut self, panel: Panel) {
-        self.settings_open = panel == Panel::Settings;
-        self.history_open = panel == Panel::History;
-    }
-
-    /// Opens the section the tray asked for (S4).
+    /// Opens the tab matching a tray line (S2/S4): «Ver transcripción» is «Dictar».
     pub fn open_section(&mut self, section: UiSection) {
-        match section {
-            UiSection::Transcript => self.transcript_open = true,
-            UiSection::History => self.open_panel(Panel::History),
-            UiSection::Settings => self.open_panel(Panel::Settings),
-        }
+        self.select_tab(match section {
+            UiSection::Transcript => Tab::Dictation,
+            UiSection::History => Tab::History,
+            UiSection::Settings => Tab::Settings,
+        });
     }
 }
 
@@ -162,8 +156,9 @@ pub fn format_mmss(elapsed: Duration) -> String {
 
 /// Computes the presentation for the current state.
 pub fn present(state: &UiState) -> Presentation {
-    let transcript_visible = state.transcript_open
-        && (matches!(state.dictation, DictationState::Ready { .. }) || state.history_editing);
+    let transcript_visible =
+        matches!(state.dictation, DictationState::Ready { .. }) || state.history_editing;
+    let tabs_enabled = matches!(state.dictation, DictationState::Idle | DictationState::Ready { .. });
     let mut presentation = Presentation {
         tone: Tone::Idle,
         status: String::from("Listo"),
@@ -173,6 +168,8 @@ pub fn present(state: &UiState) -> Presentation {
         message: None,
         error: None,
         actions: vec![Action::Grab],
+        tab: if tabs_enabled { state.tab } else { Tab::Dictation },
+        tabs_enabled,
         transcript_visible,
         download_visible: false,
         download_percent: None,
@@ -212,13 +209,7 @@ pub fn present(state: &UiState) -> Presentation {
             // The header draws the check mark; the status must not repeat it (L17).
             presentation.tone = Tone::Ready;
             presentation.status = "Listo".into();
-            presentation.actions = vec![Action::Grab];
-            if transcript_visible {
-                presentation.actions.push(Action::HideTranscript);
-            } else {
-                presentation.actions.push(Action::ShowTranscript);
-            }
-            presentation.actions.push(Action::Copy);
+            presentation.actions = vec![Action::Grab, Action::Copy];
             presentation.copy_label = Some(if state.copied {
                 "Copiado ✓".into()
             } else {
@@ -249,7 +240,6 @@ pub fn present(state: &UiState) -> Presentation {
             presentation.actions.push(Action::DownloadModels);
         }
         if transcript_visible {
-            presentation.actions.push(Action::HideTranscript);
             presentation.actions.push(Action::Copy);
             presentation.copy_label = Some(if state.copied {
                 "Copiado ✓".into()
@@ -257,11 +247,6 @@ pub fn present(state: &UiState) -> Presentation {
                 "Copiar".into()
             });
         }
-    }
-
-    if matches!(state.dictation, DictationState::Idle | DictationState::Ready { .. }) {
-        presentation.actions.push(Action::ToggleSettings);
-        presentation.actions.push(Action::ToggleHistory);
     }
 
     if let Some(notice) = &state.notice
@@ -322,9 +307,31 @@ pub struct SettingsChoice {
     pub selected: bool,
 }
 
+/// The card a settings row belongs to (S5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsGroup {
+    Dictation,
+    Storage,
+    Performance,
+}
+
+impl SettingsGroup {
+    /// In the order the «Ajustes» tab draws the cards.
+    pub const ALL: [Self; 3] = [Self::Dictation, Self::Storage, Self::Performance];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Dictation => "Dictado",
+            Self::Storage => "Almacenamiento",
+            Self::Performance => "Rendimiento",
+        }
+    }
+}
+
 /// One row of the plain settings panel (S11/S13/S20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsRow {
+    pub group: SettingsGroup,
     pub label: String,
     pub value: String,
     pub choices: Vec<SettingsChoice>,
@@ -353,6 +360,7 @@ pub fn settings_view(
     audio_usage: Option<u64>,
 ) -> SettingsView {
     let mut rows = vec![SettingsRow {
+        group: SettingsGroup::Dictation,
         label: "Copiar automáticamente al terminar".into(),
         value: if settings.auto_copy {
             "Activado".into()
@@ -399,12 +407,14 @@ pub fn settings_view(
         selected_name = format!("{chosen} (no disponible)");
     }
     rows.push(SettingsRow {
+        group: SettingsGroup::Dictation,
         label: "Micrófono".into(),
         value: selected_name,
         choices: microphone_choices,
     });
 
     rows.push(SettingsRow {
+        group: SettingsGroup::Dictation,
         label: "Idioma".into(),
         value: settings.language.label().into(),
         choices: Language::ALL
@@ -418,6 +428,7 @@ pub fn settings_view(
     });
 
     rows.push(SettingsRow {
+        group: SettingsGroup::Storage,
         label: "Conservar audios".into(),
         value: settings.audio_retention.label().into(),
         choices: AudioRetention::ALL
@@ -431,6 +442,7 @@ pub fn settings_view(
     });
 
     rows.push(SettingsRow {
+        group: SettingsGroup::Storage,
         label: "Conservar historial".into(),
         value: settings.history_retention.label().into(),
         choices: HistoryRetention::ALL
@@ -445,6 +457,7 @@ pub fn settings_view(
 
     if cuda {
         rows.push(SettingsRow {
+            group: SettingsGroup::Performance,
             label: "Aceleración".into(),
             value: settings.acceleration.label().into(),
             choices: Acceleration::ALL
@@ -466,6 +479,23 @@ pub fn settings_view(
             |bytes| format!("Audios: {}", format_size(bytes)),
         ),
     }
+}
+
+/// S3: short chips under the record button naming the settings in use.
+///
+/// The acceleration only appears in CUDA builds, where it can be chosen.
+pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
+    let mut chips = vec![settings.language.label().to_string()];
+    if cuda {
+        chips.push(match settings.acceleration {
+            Acceleration::Automatic => "Aceleración automática".to_string(),
+            other => other.label().to_string(),
+        });
+    }
+    if settings.auto_copy {
+        chips.push("Copia automática".to_string());
+    }
+    chips
 }
 
 /// One row of the history list (S12).
@@ -596,10 +626,10 @@ mod tests {
         let view = present(&UiState::default());
         assert_eq!(view.tone, Tone::Idle);
         assert_eq!(view.status, "Listo");
-        assert_eq!(
-            view.actions,
-            vec![Action::Grab, Action::ToggleSettings, Action::ToggleHistory]
-        );
+        assert_eq!(view.actions, vec![Action::Grab]);
+        assert_eq!(view.tab, Tab::Dictation);
+        assert!(view.tabs_enabled);
+        assert!(!view.transcript_visible);
         assert!(view.timer.is_none() && view.level.is_none());
         assert!(view.error.is_none() && view.message.is_none());
     }
@@ -670,17 +700,10 @@ mod tests {
         let view = present(&state);
         assert_eq!(view.tone, Tone::Ready);
         assert_eq!(view.status, "Listo");
-        assert_eq!(
-            view.actions,
-            vec![
-                Action::Grab,
-                Action::ShowTranscript,
-                Action::Copy,
-                Action::ToggleSettings,
-                Action::ToggleHistory
-            ]
-        );
-        assert!(!view.transcript_visible);
+        // S3: the result card is always shown in «Dictar» once there is text.
+        assert_eq!(view.actions, vec![Action::Grab, Action::Copy]);
+        assert!(view.transcript_visible);
+        assert!(view.tabs_enabled);
         assert_eq!(view.copy_label.as_deref(), Some("Copiar"));
     }
 
@@ -697,46 +720,107 @@ mod tests {
     }
 
     #[test]
-    fn idle_offers_settings_and_history() {
-        let view = present(&UiState::default());
-        assert_eq!(
-            view.actions,
-            vec![Action::Grab, Action::ToggleSettings, Action::ToggleHistory]
-        );
-    }
-
-    #[test]
-    fn open_transcript_swaps_the_toggle_action() {
-        let state = UiState {
-            dictation: ready("hola"),
-            model: ModelStatus::Ready,
-            transcript_open: true,
-            ..UiState::default()
-        };
-        let view = present(&state);
-        assert!(view.transcript_visible);
-        assert_eq!(
-            view.actions,
-            vec![
-                Action::Grab,
-                Action::HideTranscript,
-                Action::Copy,
-                Action::ToggleSettings,
-                Action::ToggleHistory
-            ]
-        );
+    fn tabs_are_available_only_while_idle_or_ready() {
+        // S2: «Historial» and «Ajustes» are reachable only while idle or ready,
+        // like the old buttons; any other state shows «Dictar».
+        let reachable = [DictationState::Idle, ready("hola")];
+        for dictation in reachable {
+            let state = UiState {
+                dictation,
+                tab: Tab::Settings,
+                ..UiState::default()
+            };
+            let view = present(&state);
+            assert!(view.tabs_enabled);
+            assert_eq!(view.tab, Tab::Settings);
+        }
+        let busy = [
+            DictationState::Recording,
+            DictationState::Reconnecting,
+            DictationState::WaitingForModel,
+            DictationState::Transcribing { progress: 10 },
+            DictationState::Error {
+                error: UserError::NoMicrophone,
+                can_retry: true,
+            },
+        ];
+        for dictation in busy {
+            let state = UiState {
+                dictation,
+                tab: Tab::History,
+                ..UiState::default()
+            };
+            let view = present(&state);
+            assert!(!view.tabs_enabled);
+            assert_eq!(view.tab, Tab::Dictation);
+        }
     }
 
     #[test]
     fn transcript_is_hidden_after_a_new_dictation_starts() {
         let state = UiState {
             dictation: DictationState::Recording,
-            transcript_open: true,
+            history_editing: false,
             ..UiState::default()
         };
         let view = present(&state);
         assert!(!view.transcript_visible);
-        assert!(!view.has(Action::ShowTranscript));
+        assert!(!view.has(Action::Copy));
+    }
+
+    #[test]
+    fn the_tabs_are_named_dictar_historial_and_ajustes() {
+        // S2: in this order, in the top bar.
+        let labels: Vec<&str> = Tab::ALL.iter().map(|tab| tab.label()).collect();
+        assert_eq!(labels, ["Dictar", "Historial", "Ajustes"]);
+    }
+
+    #[test]
+    fn settings_chips_show_the_settings_in_use() {
+        // S3: idioma, aceleración only with CUDA, «Copia automática» when on.
+        let mut settings = Settings::default();
+        assert_eq!(settings_chips(&settings, false), vec!["Español"]);
+        settings.auto_copy = true;
+        settings.language = Language::Automatic;
+        settings.acceleration = Acceleration::Gpu;
+        assert_eq!(
+            settings_chips(&settings, true),
+            vec!["Automático", "GPU", "Copia automática"]
+        );
+        settings.acceleration = Acceleration::Automatic;
+        assert_eq!(
+            settings_chips(&settings, true),
+            vec!["Automático", "Aceleración automática", "Copia automática"]
+        );
+        settings.acceleration = Acceleration::Cpu;
+        assert_eq!(
+            settings_chips(&settings, true),
+            vec!["Automático", "CPU", "Copia automática"]
+        );
+    }
+
+    #[test]
+    fn settings_rows_are_grouped_as_dictado_almacenamiento_and_rendimiento() {
+        // S5: three cards, in this order; «Rendimiento» only with CUDA.
+        let view = settings_view(&Settings::default(), true, &[], None);
+        let groups: Vec<(&str, SettingsGroup)> = view
+            .rows
+            .iter()
+            .map(|row| (row.label.as_str(), row.group))
+            .collect();
+        assert_eq!(
+            groups,
+            vec![
+                ("Copiar automáticamente al terminar", SettingsGroup::Dictation),
+                ("Micrófono", SettingsGroup::Dictation),
+                ("Idioma", SettingsGroup::Dictation),
+                ("Conservar audios", SettingsGroup::Storage),
+                ("Conservar historial", SettingsGroup::Storage),
+                ("Aceleración", SettingsGroup::Performance),
+            ]
+        );
+        let titles: Vec<&str> = SettingsGroup::ALL.iter().map(|group| group.title()).collect();
+        assert_eq!(titles, ["Dictado", "Almacenamiento", "Rendimiento"]);
     }
 
     #[test]
@@ -803,15 +887,7 @@ mod tests {
             ..UiState::default()
         };
         let view = present(&state);
-        assert_eq!(
-            view.actions,
-            vec![
-                Action::Grab,
-                Action::DownloadModels,
-                Action::ToggleSettings,
-                Action::ToggleHistory
-            ]
-        );
+        assert_eq!(view.actions, vec![Action::Grab, Action::DownloadModels]);
         assert!(view.download_visible);
         assert!(
             view.message
@@ -928,50 +1004,32 @@ mod tests {
     }
 
     #[test]
-    fn panels_behave_as_tabs() {
+    fn selecting_a_tab_shows_only_that_tab() {
+        // S2: exactly one tab at a time; selecting the open tab keeps it open.
         let mut state = UiState::default();
-        state.toggle_panel(Panel::Settings);
-        assert!(state.settings_open && !state.history_open);
-        // S1: opening another tab closes the previous one.
-        state.toggle_panel(Panel::History);
-        assert!(!state.settings_open && state.history_open);
-        state.toggle_panel(Panel::Settings);
-        assert!(state.settings_open && !state.history_open);
-        // S2: clicking the open tab closes it.
-        state.toggle_panel(Panel::Settings);
-        assert!(!state.settings_open && !state.history_open);
-        state.toggle_panel(Panel::History);
-        state.toggle_panel(Panel::History);
-        assert!(!state.settings_open && !state.history_open);
+        assert_eq!(state.tab, Tab::Dictation);
+        state.select_tab(Tab::Settings);
+        assert_eq!(state.tab, Tab::Settings);
+        state.select_tab(Tab::Settings);
+        assert_eq!(state.tab, Tab::Settings);
+        state.select_tab(Tab::History);
+        assert_eq!(state.tab, Tab::History);
+        state.select_tab(Tab::Dictation);
+        assert_eq!(state.tab, Tab::Dictation);
     }
 
     #[test]
-    fn opening_a_panel_twice_keeps_it_open() {
+    fn open_section_opens_the_matching_tab() {
+        // S2: the tray lines open «Dictar», «Historial» and «Ajustes».
         let mut state = UiState::default();
-        state.open_panel(Panel::History);
-        assert!(state.history_open && !state.settings_open);
-        // The tray can click «Historial» again: the window stays on that section.
-        state.open_panel(Panel::History);
-        assert!(state.history_open && !state.settings_open);
-        state.open_panel(Panel::Settings);
-        assert!(state.settings_open && !state.history_open);
-        state.open_panel(Panel::Settings);
-        assert!(state.settings_open && !state.history_open);
-    }
-
-    #[test]
-    fn open_section_opens_the_requested_section() {
-        let mut state = UiState::default();
-        state.open_section(UiSection::Transcript);
-        assert!(state.transcript_open);
-        assert!(!state.history_open && !state.settings_open);
         state.open_section(UiSection::History);
-        assert!(state.history_open && !state.settings_open);
+        assert_eq!(state.tab, Tab::History);
+        state.open_section(UiSection::History);
+        assert_eq!(state.tab, Tab::History);
         state.open_section(UiSection::Settings);
-        assert!(state.settings_open && !state.history_open);
-        // The transcript is not a tab: opening it does not close the others.
+        assert_eq!(state.tab, Tab::Settings);
         state.open_section(UiSection::Transcript);
-        assert!(state.transcript_open && state.settings_open);
+        assert_eq!(state.tab, Tab::Dictation);
     }
 
     #[test]
@@ -1037,21 +1095,11 @@ mod tests {
     fn an_old_dictation_can_be_viewed_and_copied_while_idle() {
         let state = UiState {
             history_editing: true,
-            transcript_open: true,
             ..UiState::default()
         };
         let view = present(&state);
         assert!(view.transcript_visible);
-        assert_eq!(
-            view.actions,
-            vec![
-                Action::Grab,
-                Action::HideTranscript,
-                Action::Copy,
-                Action::ToggleSettings,
-                Action::ToggleHistory
-            ]
-        );
+        assert_eq!(view.actions, vec![Action::Grab, Action::Copy]);
         assert_eq!(view.copy_label.as_deref(), Some("Copiar"));
     }
 
