@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eco — Riel lateral de cristal</title>
+<style>
+:root{
+  --bg:#07090d;--text:#e8eaed;--muted:#a7adb4;--dim:#868d95;
+  --accent:#3ee8ff;--accent2:#39ffb0;--rec:#ff3b4e;--ok:#3fb950;
+  --glass:rgba(255,255,255,.05);--glass-2:rgba(255,255,255,.09);--glass-3:rgba(255,255,255,.14);
+  --line:rgba(255,255,255,.1);--line-2:rgba(255,255,255,.19);
+  --mono:ui-monospace,"JetBrains Mono","DejaVu Sans Mono",monospace;
+  --sans:system-ui,"Inter","Segoe UI",Cantarell,Ubuntu,sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{font:14px/1.45 var(--sans);color:var(--text);background:var(--bg);overflow:hidden}
+button,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.window{position:relative;height:100vh;display:grid;grid-template-columns:212px 1fr;isolation:isolate;overflow:hidden}
+.scene{position:absolute;inset:-25%;z-index:-1;filter:blur(46px);
+  background:
+    radial-gradient(30% 40% at 8% 60%,rgba(57,255,176,0.45),transparent 70%),
+    radial-gradient(40% 30% at 70% 8%,rgba(62,232,255,0.35),transparent 70%),
+    radial-gradient(40% 40% at 95% 95%,rgba(120,70,255,0.29),transparent 70%),
+    var(--bg);
+  animation:drift 30s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate3d(4%,-3%,0) scale(1.05)}}
+
+/* Rail: a single tall glass pane holding brand, navigation and engine status */
+.rail{display:flex;flex-direction:column;gap:6px;padding:14px 12px;background:rgba(255,255,255,.04);border-right:1px solid var(--line);
+  box-shadow:inset -1px 0 0 rgba(255,255,255,.03)}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 8px 16px;font-weight:650;font-size:16px}
+.brand small{display:block;font-size:12px;font-weight:400;color:var(--dim)}
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav a{display:flex;align-items:center;gap:11px;padding:9px 11px;border-radius:11px;color:var(--muted);text-decoration:none;min-height:40px}
+.nav a svg{width:18px;height:18px;flex:none}
+.nav a:hover{background:rgba(255,255,255,.05);color:var(--text)}
+.nav a[aria-current="page"]{background:var(--glass-3);color:var(--text);box-shadow:inset 3px 0 0 var(--accent)}
+.nav .count{margin-left:auto;font:12px var(--mono);color:var(--dim)}
+.engine{margin-top:auto;padding:11px 12px;border-radius:12px;background:rgba(0,0,0,.22);border:1px solid var(--line);font-size:12.5px;color:var(--muted);display:grid;gap:3px}
+.engine b{color:var(--text);font-weight:600;display:flex;align-items:center;gap:7px}
+.engine b::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--ok)}
+
+.pane{display:flex;flex-direction:column;min-width:0;min-height:0}
+.bar{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 22px;flex:none}
+.bar h1{margin:0;font-size:15px;font-weight:600}
+.wc{display:flex;gap:2px}
+.wc button{width:34px;height:30px;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.wc button:hover{background:rgba(255,255,255,.08);color:var(--text)}
+.wc .close:hover{background:#c42b1c;color:#fff}
+.content{flex:1;min-height:0;overflow:auto;padding:4px 22px 22px}
+section[hidden]{display:none}
+.glass{background:var(--glass);border:1px solid var(--line);border-radius:16px;box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 12px 30px rgba(0,0,0,.3)}
+.muted{color:var(--muted);font-size:13px}
+
+.btn{min-height:36px;padding:0 15px;border-radius:10px;border:1px solid var(--line-2);background:var(--glass-2);cursor:pointer}
+.btn:hover{background:var(--glass-3)}
+.btn.primary{border-color:transparent;color:#03201a;font-weight:600;background:linear-gradient(135deg,var(--accent2),var(--accent))}
+.btn.danger{border-color:rgba(255,107,107,.45);color:#ffc9c9;background:rgba(255,59,78,.12)}
+.btn.small{min-height:30px;padding:0 11px;font-size:13px;border-radius:8px}
+
+/* Dictar: a horizontal recorder strip over the transcript */
+.recorder{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:18px;padding:16px 18px}
+.rec{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;cursor:pointer;border:1.5px solid transparent;
+  background:linear-gradient(#0b1512,#0b1512) padding-box,linear-gradient(135deg,var(--accent2),var(--accent)) border-box;
+  box-shadow:0 0 22px rgba(62,232,255,.3)}
+.rec svg{width:30px;height:30px}
+[data-state=recording] .rec{background:linear-gradient(#1a0b0e,#1a0b0e) padding-box,linear-gradient(135deg,#ff7a88,var(--rec)) border-box;box-shadow:0 0 28px rgba(255,59,78,.45)}
+[data-state=working] .rec{opacity:.6;cursor:progress}
+.mid{min-width:0;display:grid;gap:6px}
+.statusline{display:flex;align-items:baseline;gap:10px}
+.statusline strong{font-size:18px}
+.wave{height:34px;display:flex;align-items:center;gap:2px}
+.wave i{flex:1;max-width:5px;height:3px;border-radius:2px;background:linear-gradient(var(--accent2),var(--accent));opacity:.3}
+[data-state=recording] .wave i{opacity:1}
+.track{height:8px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden;margin:13px 0}
+.fill{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent))}
+.timer{font:600 26px/1 var(--mono);font-variant-numeric:tabular-nums}
+.editor{margin-top:14px;padding:14px 16px}
+.editor header{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.editor h2{margin:0;font-size:14px}
+textarea{width:100%;min-height:170px;resize:vertical;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:rgba(0,0,0,.28);font:15px/1.6 var(--sans);caret-color:var(--accent)}
+.actions{display:flex;gap:8px;margin-top:12px;align-items:center}
+.actions .muted{margin-left:auto}
+
+/* Historial: master-detail */
+.md{display:grid;grid-template-columns:262px 1fr;gap:14px;height:100%}
+.list{padding:6px;overflow:auto;margin:0;list-style:none}
+.list li{display:block}
+.item{width:100%;text-align:left;border:0;background:none;padding:9px 10px;border-radius:10px;cursor:pointer;display:grid;gap:2px}
+.item:hover{background:rgba(255,255,255,.05)}
+.item[aria-current="true"]{background:var(--glass-3);box-shadow:inset 0 0 0 1px rgba(62,232,255,.45)}
+.item .meta{font:12px var(--mono);color:var(--dim);display:flex;gap:8px}
+.item .meta .noaudio{font-family:var(--sans);border:1px solid var(--line);border-radius:5px;padding:0 5px}
+.item .pv{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.day{font-size:11.5px;text-transform:uppercase;letter-spacing:1.1px;color:var(--dim);padding:10px 10px 4px}
+.detail{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.detail .meta{font:12.5px var(--mono);color:var(--muted)}
+.detail p{margin:0;font-size:15px;line-height:1.65;flex:1}
+.purge{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)}
+
+/* Ajustes: label + help on the left, control on the right */
+.form{padding:4px 20px}
+.form h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);margin:16px 0 2px}
+.f{display:grid;grid-template-columns:1fr auto;gap:18px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.f:first-of-type{border-top:0}
+.f .name{font-weight:500}
+.f .desc{display:block;font-size:12.5px;color:var(--dim);font-weight:400;max-width:300px}
+.seg{display:inline-flex;padding:3px;gap:2px;border-radius:10px;background:rgba(0,0,0,.25);border:1px solid var(--line)}
+.seg button{border:0;background:none;padding:5px 12px;border-radius:7px;color:var(--muted);cursor:pointer;min-height:30px}
+.seg button[aria-checked="true"]{background:var(--glass-3);color:var(--text);box-shadow:inset 0 0 0 1px rgba(62,232,255,.55)}
+select{min-height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-2);background:rgba(0,0,0,.3);min-width:220px}
+.switch{width:46px;height:26px;border-radius:999px;border:1px solid var(--line-2);background:rgba(255,255,255,.08);position:relative;cursor:pointer}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#cfd4d9;transition:left .15s}
+.switch[aria-checked="true"]{background:linear-gradient(135deg,var(--accent2),var(--accent));border-color:transparent}
+.switch[aria-checked="true"]::after{left:23px;background:#03201a}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="window" id="win" data-state="idle">
+  <div class="scene" aria-hidden="true"></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="g2" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#39ffb0"/><stop offset="1" stop-color="#3ee8ff"/></linearGradient></defs></svg>
+
+  <aside class="rail">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="-8 -8 80 80" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="16" fill="#0b1512" stroke="url(#g2)" stroke-width="2.4"/><g fill="none" stroke="url(#g2)" stroke-width="3.4" stroke-linecap="round"><rect x="23" y="9" width="18" height="27" rx="9"/><path d="M17 28v2a15 15 0 0 0 30 0v-2M32 45v7M25 53h14"/><path d="M28 19v8M32 15v16M36 19v8"/></g></svg>
+      <span>Eco<small>dictado local</small></span>
+    </div>
+    <nav class="nav" aria-label="Secciones">
+      <a href="#dictar" data-view="dictar" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Dictar</a>
+      <a href="#historial" data-view="historial"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>Historial<span class="count">48</span></a>
+      <a href="#ajustes" data-view="ajustes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Ajustes</a>
+    </nav>
+    <div class="engine" aria-label="Motor de transcripción"><b>Modelo listo</b>Español · GPU<br>Audios: 381 MB</div>
+  </aside>
+
+  <div class="pane">
+    <header class="bar">
+      <h1 id="title">Dictar</h1>
+      <div class="wc"><button aria-label="Minimizar">—</button><button aria-label="Maximizar">▢</button><button class="close" aria-label="Cerrar">✕</button></div>
+    </header>
+    <div class="content">
+      <section id="v-dictar">
+        <div class="glass recorder">
+          <button class="rec" id="rec" aria-label="Grabar"><svg viewBox="0 0 64 64" fill="none" stroke="url(#g2)" stroke-width="3.6" stroke-linecap="round"><rect x="23" y="9" width="18" height="27" rx="9"/><path d="M17 28v2a15 15 0 0 0 30 0v-2M32 45v7M25 53h14"/></svg></button>
+          <div class="mid">
+            <div class="statusline" role="status" aria-live="polite"><strong id="statusText">Listo</strong><span class="muted" id="sub">Pulsá el botón o tu atajo de teclado para dictar.</span></div>
+            <div class="wave" id="wave" aria-label="nivel del micrófono"></div>
+            <div class="track" id="track" hidden><div class="fill" id="fill"></div></div>
+          </div>
+          <div class="timer" id="timer">00:00</div>
+        </div>
+        <div class="glass editor">
+          <header><h2>Transcripción</h2><span class="muted">Corregí el texto antes de copiarlo.</span></header>
+          <label for="txt" style="position:absolute;left:-9999px">Texto transcripto</label>
+          <textarea id="txt" placeholder="Escribí o pegá la transcripción…">Mañana a las diez tengo la revisión del rediseño de Eco. Hay que llevar las tres propuestas de la ventana y decidir si nos quedamos con el estilo de cristal.</textarea>
+          <div class="actions"><button class="btn primary" data-copy>Copiar</button><button class="btn">Reintentar</button><span class="muted">0:42 · 2026-12-15 18:42</span></div>
+        </div>
+      </section>
+
+      <section id="v-historial" hidden>
+        <div class="md">
+          <ul class="glass list" aria-label="Dictados">
+            <li class="day">Hoy</li>
+            <li><button class="item" aria-current="true"><span class="meta"><span>18:42</span><span>0:42</span></span><span class="pv">Mañana a las diez tengo la revisión del rediseño…</span></button></li>
+            <li><button class="item"><span class="meta"><span>13:05</span><span>1:18</span></span><span class="pv">Revisar que el ícono de la barra vuelva a gris…</span></button></li>
+            <li><button class="item"><span class="meta"><span>09:31</span><span>0:19</span></span><span class="pv">Comprar café, leche y pilas para el micrófono…</span></button></li>
+            <li class="day">Ayer</li>
+            <li><button class="item"><span class="meta"><span>22:10</span><span>2:47</span><span class="noaudio">sin audio</span></span><span class="pv">Notas de la reunión: el cliente quiere la entrega…</span></button></li>
+            <li><button class="item"><span class="meta"><span>17:56</span><span>0:33</span><span class="noaudio">sin audio</span></span><span class="pv">Okay, this is the first test. For me, the dictation…</span></button></li>
+            <li class="day">13 de diciembre</li>
+            <li><button class="item"><span class="meta"><span>11:02</span><span>1:05</span><span class="noaudio">sin audio</span></span><span class="pv">Correo para Laura: te paso el presupuesto…</span></button></li>
+          </ul>
+          <article class="glass detail">
+            <span class="meta">2026-12-15 18:42 · 0:42 · con audio</span>
+            <p>Mañana a las diez tengo la revisión del rediseño de Eco. Hay que llevar las tres propuestas de la ventana y decidir si nos quedamos con el estilo de cristal.</p>
+            <div class="actions" style="margin:0"><button class="btn primary" data-copy>Copiar</button><button class="btn">Editar</button></div>
+            <div class="purge"><span class="muted">Borrar historial:</span><button class="btn small">1 día</button><button class="btn small">7 días</button><button class="btn small">30 días</button><button class="btn small danger" id="todo">Todo</button></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="v-ajustes" hidden>
+        <div class="glass form">
+          <h2>Dictado</h2>
+          <div class="f"><span class="name">Idioma<span class="desc">Automático sigue los cambios de idioma a mitad del dictado.</span></span>
+            <div class="seg" role="radiogroup" aria-label="Idioma"><button role="radio" aria-checked="true">Español</button><button role="radio" aria-checked="false">Inglés</button><button role="radio" aria-checked="false">Automático</button></div></div>
+          <div class="f"><label class="name" for="mic">Micrófono<span class="desc">Si el elegido se desconecta, se usa el del sistema.</span></label>
+            <select id="mic"><option>Predeterminado del sistema</option><option>Blue Yeti USB</option><option>Micrófono interno</option></select></div>
+          <div class="f"><span class="name" id="auto-l">Copiar automáticamente al terminar<span class="desc">El texto queda en el portapapeles al terminar de transcribir.</span></span>
+            <button class="switch" role="switch" aria-checked="true" aria-labelledby="auto-l"></button></div>
+          <h2>Almacenamiento</h2>
+          <div class="f"><span class="name">Conservar audios<span class="desc">Audios: 381 MB. El texto queda en el historial.</span></span>
+            <div class="seg" role="radiogroup" aria-label="Conservar audios"><button role="radio" aria-checked="true">1 día</button><button role="radio" aria-checked="false">7 días</button><button role="radio" aria-checked="false">30 días</button><button role="radio" aria-checked="false">Nunca</button></div></div>
+          <div class="f"><span class="name">Conservar historial</span>
+            <div class="seg" role="radiogroup" aria-label="Conservar historial"><button role="radio" aria-checked="false">1 día</button><button role="radio" aria-checked="false">7 días</button><button role="radio" aria-checked="false">30 días</button><button role="radio" aria-checked="true">Nunca</button></div></div>
+          <div class="f"><span class="name">Liberar espacio<span class="desc">Borra todos los audios guardados ahora.</span></span><button class="btn danger small">Borrar audios ahora</button></div>
+          <h2>Rendimiento</h2>
+          <div class="f"><span class="name">Aceleración</span>
+            <div class="seg" role="radiogroup" aria-label="Aceleración"><button role="radio" aria-checked="true">Automática</button><button role="radio" aria-checked="false">CPU</button><button role="radio" aria-checked="false">GPU</button></div></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const titles = { dictar: 'Dictar', historial: 'Historial', ajustes: 'Ajustes' };
+  $$('.nav a').forEach(a => a.onclick = e => { e.preventDefault();
+    $$('.nav a').forEach(x => x.removeAttribute('aria-current'));
+    a.setAttribute('aria-current', 'page');
+    Object.keys(titles).forEach(k => $('#v-' + k).hidden = k !== a.dataset.view);
+    $('#title').textContent = titles[a.dataset.view]; });
+  $$('.item').forEach(b => b.onclick = () => { $$('.item').forEach(x => x.removeAttribute('aria-current')); b.setAttribute('aria-current', 'true'); });
+  $$('.seg').forEach(g => g.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+    g.querySelectorAll('button').forEach(x => x.setAttribute('aria-checked', x === b)); }));
+  $$('.switch').forEach(s => s.onclick = () => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true'));
+  $$('[data-copy]').forEach(b => b.onclick = () => { b.textContent = 'Copiado ✓'; setTimeout(() => b.textContent = 'Copiar', 2000); });
+  const todo = $('#todo'); let armed = false;
+  todo.onclick = () => { armed = !armed; todo.textContent = armed ? '¿Seguro? Borrar todo' : 'Todo'; };
+
+  const win = $('#win'), wave = $('#wave');
+  for (let i = 0; i < 64; i++) wave.appendChild(document.createElement('i'));
+  const bars = [...wave.children];
+  let state = 'idle', t0 = 0, tick = null;
+  const sub = { idle: 'Pulsá el botón o tu atajo de teclado para dictar.', recording: 'Hablá con normalidad; volvé a pulsar para terminar.', working: 'Se transcribe en tu equipo, sin conexión.', ready: 'Texto copiado al portapapeles.' };
+  const setState = s => { state = s; win.dataset.state = s;
+    $('#statusText').textContent = { idle: 'Listo', recording: 'Grabando', working: 'Transcribiendo…', ready: 'Listo' }[s];
+    $('#sub').textContent = sub[s]; $('#rec').setAttribute('aria-label', s === 'recording' ? 'Detener' : 'Grabar');
+    wave.hidden = s === 'working'; $('#track').hidden = s !== 'working'; };
+  const fmt = ms => { const t = Math.floor(ms / 1000); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+  $('#rec').onclick = () => {
+    if (state === 'working') return;
+    if (state !== 'recording') { setState('recording'); t0 = Date.now(); clearInterval(tick);
+      tick = setInterval(() => { $('#timer').textContent = fmt(Date.now() - t0);
+        bars.forEach((b, i) => b.style.height = reduce ? '12px' : (3 + Math.abs(Math.sin(Date.now() / 200 + i * .45)) * 28 * (.4 + Math.random() * .6)) + 'px'); }, 110);
+      return; }
+    clearInterval(tick); bars.forEach(b => b.style.height = '3px'); setState('working');
+    let p = 0; const run = setInterval(() => { p = Math.min(100, p + (reduce ? 100 : 4)); $('#fill').style.width = p + '%';
+      $('#statusText').textContent = 'Transcribiendo… ' + p + ' %'; if (p === 100) { clearInterval(run); setState('ready'); } }, 70);
+  };
+})();
+</script>
+</body>
+</html>

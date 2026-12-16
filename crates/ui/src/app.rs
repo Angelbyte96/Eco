@@ -1,5 +1,5 @@
-//! The GPUI window: one dictation card with the three states of S7 plus the
-//! settings and history panels of S11-S13/S20.
+//! The GPUI window: glass cards over a soft background, with the tabs
+//! «Dictar», «Historial» and «Ajustes» in the top bar (rediseño S1-S5).
 //!
 //! Redraw policy: `cx.notify()` is called only when a driver event arrives or
 //! the user acts. While recording the driver sends level/timer ticks at 10 Hz;
@@ -13,9 +13,10 @@ use eco_core::{DictationState, DriverCommand, DriverEvent, HistoryCleanup};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
-    App, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Task, Window, WindowBounds, WindowHandle, WindowOptions,
-    div, px, rgb, size,
+    AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable,
+    FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Rgba, Task, Window, WindowBounds, WindowHandle, WindowOptions, div, img,
+    linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size,
 };
 
 use tracing::{error, info, warn};
@@ -23,8 +24,9 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, HistoryDelete, Panel, Presentation, SettingsValue, Tone, UiState, UiSection,
-    history_view, present, settings_view,
+    Action, HistoryDelete, Presentation, SettingsGroup, SettingsRow, SettingsValue, Tab, Tone,
+    UiSection, UiState, format_mmss, history_copy_label, history_view, present, settings_chips,
+    settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
 
@@ -32,7 +34,7 @@ use crate::tray::{TrayHandle, UiCommand};
 const COPY_FEEDBACK: Duration = Duration::from_secs(2);
 
 /// Height of the internal top bar and size of its three window controls (S8).
-const TITLE_BAR_HEIGHT: f32 = 38.;
+const TITLE_BAR_HEIGHT: f32 = 52.;
 const TITLE_BAR_BUTTON_SIZE: f32 = 30.;
 
 /// Channels connecting the window with the dictation driver.
@@ -56,8 +58,70 @@ struct ViewChannels {
     tray: Option<TrayHandle>,
 }
 
-/// Height reserved for the timer and level meter or the progress bar.
-const ACTIVITY_HEIGHT: f32 = 44.;
+/// Height reserved for the level meter or the progress bar, so the hero card
+/// keeps its size when a recording starts or stops.
+const ACTIVITY_HEIGHT: f32 = 30.;
+
+/// Rediseño S1: the palette of the glass look, taken from the logo.
+mod palette {
+    use gpui::{Rgba, rgb, rgba};
+
+    pub fn background() -> Rgba {
+        rgb(0x080b0e)
+    }
+    pub fn text() -> Rgba {
+        rgb(0xe8eaed)
+    }
+    pub fn muted() -> Rgba {
+        rgb(0xa7adb4)
+    }
+    pub fn dim() -> Rgba {
+        rgb(0x868d95)
+    }
+    /// Logo gradient: green to cyan.
+    pub fn accent_green() -> Rgba {
+        rgb(0x39ffb0)
+    }
+    pub fn accent() -> Rgba {
+        rgb(0x3ee8ff)
+    }
+    pub fn recording() -> Rgba {
+        rgb(0xff3b4e)
+    }
+    pub fn ready() -> Rgba {
+        rgb(0x3fb950)
+    }
+    /// Translucent fills, from the faintest to the selected one.
+    pub fn glass() -> Rgba {
+        rgba(0xffffff0e)
+    }
+    pub fn glass_raised() -> Rgba {
+        rgba(0xffffff18)
+    }
+    pub fn glass_selected() -> Rgba {
+        rgba(0xffffff24)
+    }
+    pub fn line() -> Rgba {
+        rgba(0xffffff1c)
+    }
+    pub fn line_strong() -> Rgba {
+        rgba(0xffffff33)
+    }
+    /// Dark wells: the editor and the segmented controls.
+    pub fn well() -> Rgba {
+        rgba(0x00000047)
+    }
+    /// Text on the bright gradient of the primary button and the switch.
+    pub fn on_accent() -> Rgba {
+        rgb(0x03201a)
+    }
+}
+
+/// The microphone of the record button, drawn with the logo gradient.
+const MIC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="96" height="96"><defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#39ffb0"/><stop offset="1" stop-color="#3ee8ff"/></linearGradient></defs><g fill="none" stroke="url(#g)" stroke-width="3.4" stroke-linecap="round"><rect x="23" y="9" width="18" height="27" rx="9"/><path d="M17 28v2a15 15 0 0 0 30 0v-2M32 45v7M25 53h14"/></g></svg>"##;
+
+/// The neon logo shown next to the name in the top bar.
+const LOGO_SVG: &[u8] = include_bytes!("../../../assets/eco.svg");
 
 /// Runs Eco's interface until the user quits (S4/S5).
 ///
@@ -231,10 +295,15 @@ struct DictationView {
     history_id: Option<i64>,
     /// One-shot timer that clears the "Copiado ✓" feedback.
     copy_feedback: Option<Task<()>>,
+    /// Rediseño S4: the history row whose «Copiar» shows «Copiado ✓».
+    copied_entry: Option<i64>,
     /// S4: first click on «Todo» arms the destructive button for a second click.
     history_confirm_all: bool,
     /// S2/S3: the top-bar indicator, kept in step with the dictation state.
     tray: Option<TrayHandle>,
+    /// Rediseño S3: images decoded once and reused on every frame.
+    mic_icon: Arc<Image>,
+    logo_icon: Arc<Image>,
     _events: Task<()>,
 }
 
@@ -263,8 +332,11 @@ impl DictationView {
             notifier: notifier(),
             history_id: None,
             copy_feedback: None,
+            copied_entry: None,
             history_confirm_all: false,
             tray: channels.tray,
+            mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
+            logo_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO_SVG.to_vec())),
             _events: task,
         }
     }
@@ -286,7 +358,8 @@ impl DictationView {
                 if matches!(state, DictationState::Recording) {
                     self.state.elapsed = std::time::Duration::ZERO;
                     self.state.level = 0.0;
-                    self.state.transcript_open = false;
+                    // Rediseño S2: a new recording brings the window back to «Dictar».
+                    self.state.select_tab(Tab::Dictation);
                     self.state.history_editing = false;
                 }
                 if let DictationState::Ready { text } = &state {
@@ -351,50 +424,36 @@ impl DictationView {
         let _ = self.commands.send(DriverCommand::DownloadModels);
     }
 
-    fn toggle_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.transcript_open {
-            self.save_current_edit(cx);
+    /// Rediseño S2: a click on a tab of the top bar. «Historial» and «Ajustes»
+    /// are only reachable while idle or ready, like the old buttons.
+    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if !present(&self.state).tabs_enabled && tab != Tab::Dictation {
+            return;
         }
-        self.state.transcript_open = !self.state.transcript_open;
-        if !self.state.transcript_open {
-            self.state.history_editing = false;
-            self.history_id = None;
+        // Changing tab cancels a pending «Todo» confirmation (S4).
+        self.history_confirm_all = false;
+        if self.state.tab != tab {
+            // S12: leaving «Dictar» keeps the edits of the open history entry,
+            // as hiding the old transcript panel did.
+            if self.state.tab == Tab::Dictation {
+                self.save_current_edit(cx);
+            }
+            self.load_tab(tab);
         }
-        info!(open = self.state.transcript_open, "panel de transcripción");
-        if self.state.transcript_open {
-            let focus = self.editor.read(cx).focus_handle.clone();
-            window.focus(&focus, cx);
-        }
+        self.state.select_tab(tab);
+        info!(?tab, "pestaña elegida");
         cx.notify();
     }
 
-    fn toggle_settings(&mut self) {
-        self.history_confirm_all = false;
-        self.state.toggle_panel(Panel::Settings);
-        if self.state.settings_open {
-            self.load_panel(Panel::Settings);
-        }
-        info!(open = self.state.settings_open, "panel de ajustes");
-    }
-
-    fn toggle_history(&mut self) {
-        self.state.toggle_panel(Panel::History);
-        // Closing (or reopening) the panel cancels a pending «Todo» confirmation.
-        self.history_confirm_all = false;
-        if self.state.history_open {
-            self.load_panel(Panel::History);
-        }
-        info!(open = self.state.history_open, "panel de historial");
-    }
-
-    /// Asks the driver for the data a panel shows when it opens.
-    fn load_panel(&self, panel: Panel) {
-        match panel {
-            Panel::Settings => {
+    /// Asks the driver for the data a tab shows when it opens.
+    fn load_tab(&self, tab: Tab) {
+        match tab {
+            Tab::Dictation => {}
+            Tab::Settings => {
                 let _ = self.commands.send(DriverCommand::LoadDevices);
                 let _ = self.commands.send(DriverCommand::LoadAudioUsage);
             }
-            Panel::History => {
+            Tab::History => {
                 let _ = self.commands.send(DriverCommand::LoadHistory);
             }
         }
@@ -408,11 +467,11 @@ impl DictationView {
         match section {
             UiSection::Transcript => info!("la bandeja abrió la transcripción"),
             UiSection::History => {
-                self.load_panel(Panel::History);
+                self.load_tab(Tab::History);
                 info!("la bandeja abrió el historial");
             }
             UiSection::Settings => {
-                self.load_panel(Panel::Settings);
+                self.load_tab(Tab::Settings);
                 info!("la bandeja abrió los ajustes");
             }
         }
@@ -496,7 +555,10 @@ impl DictationView {
             "copiando la transcripción editada"
         );
         match self.clipboard.set_text(&text) {
-            Ok(()) => self.show_copy_feedback(cx),
+            Ok(()) => {
+                self.copied_entry = None;
+                self.show_copy_feedback(cx);
+            }
             Err(err) => {
                 warn!(error = %err, "no se pudo copiar");
                 self.state.notice = Some(err);
@@ -515,7 +577,10 @@ impl DictationView {
         };
         let text = item.text.clone();
         match self.clipboard.set_text(&text) {
-            Ok(()) => self.show_copy_feedback(cx),
+            Ok(()) => {
+                self.copied_entry = Some(id);
+                self.show_copy_feedback(cx);
+            }
             Err(err) => {
                 warn!(error = %err, "no se pudo copiar la entrada del historial");
                 self.state.notice = Some(err);
@@ -536,7 +601,8 @@ impl DictationView {
             cx.notify();
         });
         self.history_id = Some(id);
-        self.state.transcript_open = true;
+        // Rediseño S4: «Ver» opens the entry in the editor of «Dictar».
+        self.state.select_tab(Tab::Dictation);
         self.state.history_editing = true;
         let focus = self.editor.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
@@ -555,17 +621,14 @@ impl DictationView {
         }));
     }
 
-    fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn perform(&mut self, action: Action, cx: &mut Context<Self>) {
         self.history_confirm_all = false;
         match action {
             Action::Grab | Action::Stop => self.toggle(),
             Action::Retry => self.retry(),
             Action::Dismiss => self.dismiss(),
             Action::DownloadModels => self.download_models(),
-            Action::ShowTranscript | Action::HideTranscript => self.toggle_transcript(window, cx),
             Action::Copy => self.copy(cx),
-            Action::ToggleSettings => self.toggle_settings(),
-            Action::ToggleHistory => self.toggle_history(),
         }
     }
 }
@@ -573,99 +636,165 @@ impl DictationView {
 impl Render for DictationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = present(&self.state);
-        // S8: the top bar is the first child and spans the full width flush with
-        // the top edge, so the padding lives in the content below it: no dead
-        // strip above the bar, and the bar itself is a drag target.
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_3()
-            .px_6()
-            .pb_6()
-            .pt_4()
-            .child(self.header(&view));
-
-        if let Some(error) = &view.error {
-            content = content.child(self.error_box(error));
-        }
-        if view.download_visible {
-            content = content.child(self.model_box(&view));
-        }
-        if let Some(message) = &view.message {
-            content = content.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0xb8b8b8))
-                    .child(message.clone()),
-            );
-        }
-
-        // Fixed-height slot for the timer and level meter or the progress bar,
-        // so starting or stopping a recording never moves the panels below.
-        let mut activity = div()
-            .flex_none()
-            .h(px(ACTIVITY_HEIGHT))
-            .flex()
-            .flex_col()
-            .justify_center();
-        if let Some(timer) = &view.timer {
-            activity = activity.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_3xl()
-                            .font_family("monospace")
-                            .child(timer.clone()),
-                    )
-                    .child(self.level_meter(view.level.unwrap_or(0.0))),
-            );
-        } else if let Some(progress) = view.progress {
-            activity = activity.child(self.progress_bar(progress, rgb(0x8ab4f8)));
-        }
-        content = content.child(activity).child(self.actions(&view, cx));
-
-        // Settings, history and transcript share the rest of the window and
-        // scroll when they do not fit.
-        let mut body = div()
+        // Rediseño S2: one tab at a time, in a body that scrolls when it does not fit.
+        let body = match view.tab {
+            Tab::Dictation => self.dictation_tab(&view, cx),
+            Tab::History => self.history_tab(cx),
+            Tab::Settings => self.settings_tab(cx),
+        };
+        let main = div()
             .id("eco-body")
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_3();
-        if self.state.settings_open {
-            body = body.child(div().flex_none().child(self.settings_panel(cx)));
-        }
-        if self.state.history_open {
-            body = body.child(div().flex_none().child(self.history_panel(cx)));
-        }
-        if view.transcript_visible {
-            body = body.child(div().flex_none().child(self.transcript_panel(cx)));
-        }
-
-        let content = content.child(body);
+            .p(px(18.))
+            .child(body);
         // The bar is built last because its buttons borrow the context.
-        let top_bar = self.top_bar(window, cx);
+        let top_bar = self.top_bar(&view, window, cx);
         div()
             .id("eco-dictation")
+            .relative()
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x1e1f22))
-            .text_color(rgb(0xe6e6e6))
+            .overflow_hidden()
+            .bg(palette::background())
+            .text_color(palette::text())
             .font_family("sans-serif")
-            .child(top_bar)
-            .child(content)
+            .child(background_scene())
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(top_bar)
+                    .child(main),
+            )
     }
 }
+
+/// Rediseño S1: the soft background the glass sits on. GPUI cannot blur what
+/// lies behind an element, so the light itself is soft: three blurred glows in
+/// the logo colours. It is static, so it never causes a redraw.
+fn background_scene() -> impl IntoElement {
+    let glow = |left: f32, top: f32, color: u32| {
+        div()
+            .absolute()
+            .left(relative(left))
+            .top(relative(top))
+            .size(px(8.))
+            .rounded_full()
+            .shadow(vec![BoxShadow {
+                color: rgba(color).into(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(260.),
+                spread_radius: px(150.),
+                inset: false,
+            }])
+    };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(glow(0.16, 0.10, 0x39ffb03d))
+        .child(glow(0.88, 0.28, 0x3ee8ff36))
+        .child(glow(0.46, 1.0, 0x2e5cff30))
+}
+
+/// Rediseño S1: a translucent card with a thin light border.
+fn glass_card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(18.))
+        .border_1()
+        .border_color(palette::line())
+        .bg(palette::glass())
+        .shadow(vec![BoxShadow {
+            color: rgba(0x00000052).into(),
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(32.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+}
+
+/// The look of a button of the redesigned window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ButtonKind {
+    /// Logo gradient with dark text: the main action of a card («Copiar»).
+    Primary,
+    Neutral,
+    /// Destructive: «Todo», «Borrar audios ahora».
+    Danger,
+}
+
+/// A button of the redesigned window; `small` is used inside lists.
+fn button(
+    id: String,
+    label: String,
+    kind: ButtonKind,
+    small: bool,
+    on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let element = div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .cursor_pointer()
+        .on_mouse_up(MouseButton::Left, on_click)
+        .child(label);
+    let element = if small {
+        element.h(px(30.)).px(px(11.)).rounded(px(8.)).text_sm()
+    } else {
+        element.h(px(36.)).px(px(16.)).rounded(px(10.))
+    };
+    match kind {
+        ButtonKind::Primary => element
+            .border_color(rgba(0x00000000))
+            .bg(accent_gradient())
+            .text_color(palette::on_accent())
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|style| style.opacity(0.9)),
+        ButtonKind::Neutral => element
+            .border_color(palette::line_strong())
+            .bg(palette::glass_raised())
+            .hover(|style| style.bg(palette::glass_selected())),
+        ButtonKind::Danger => element
+            .border_color(rgba(0xff6b6b73))
+            .bg(rgba(0xff3b4e1f))
+            .text_color(rgb(0xffc9c9))
+            .hover(|style| style.bg(rgba(0xff3b4e38))),
+    }
+}
+
+/// The logo gradient, green to cyan, as a background.
+fn accent_gradient() -> gpui::Background {
+    linear_gradient(
+        135.,
+        linear_color_stop(palette::accent_green(), 0.),
+        linear_color_stop(palette::accent(), 1.),
+    )
+}
+
+/// The colour of the status dot of each tone.
+fn tone_color(tone: Tone) -> Rgba {
+    match tone {
+        Tone::Idle => palette::dim(),
+        Tone::Recording | Tone::Error => palette::recording(),
+        Tone::Working => palette::accent(),
+        Tone::Ready => palette::ready(),
+    }
+}
+
+/// Bar heights of the level meter: a fixed wave scaled by the input level.
+const METER_SHAPE: [f32; 28] = [
+    0.35, 0.5, 0.7, 0.55, 0.9, 0.6, 0.4, 0.75, 1.0, 0.65, 0.45, 0.8, 0.95, 0.6, 0.5, 0.85, 0.7,
+    0.4, 0.9, 1.0, 0.55, 0.7, 0.45, 0.8, 0.6, 0.5, 0.65, 0.35,
+];
 
 /// The three window controls of Eco's own top bar (S8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -722,16 +851,39 @@ fn title_bar_press(click_count: usize) -> TitleBarPress {
 }
 
 impl DictationView {
-    /// S8: Eco draws its own title bar. GNOME on Wayland draws no system title
-    /// bar for a GPUI window (and `TitlebarOptions` is a no-op on Linux), so
-    /// this full-width strip is the window's only chrome: the label on the left
-    /// and minimize, maximize/restore and close on the right.
-    fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// S8 + rediseño S2: Eco draws its own title bar. GNOME on Wayland draws no
+    /// system title bar for a GPUI window (and `TitlebarOptions` is a no-op on
+    /// Linux), so this strip is the window's only chrome: the brand on the
+    /// left, the tabs in the centre and minimize, maximize/restore and close on
+    /// the right.
+    fn top_bar(&self, view: &Presentation, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let maximized = window.is_maximized();
-        let mut controls = div().flex().flex_row().items_center().gap_1();
+        let mut controls = div().flex().flex_row().items_center().gap(px(2.));
         for button in TitleBarButton::ALL {
             controls = controls.child(self.title_bar_button(button, maximized, cx));
         }
+        let mut tabs = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .gap(px(4.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(palette::line())
+            .bg(rgba(0xffffff0a));
+        for tab in Tab::ALL {
+            tabs = tabs.child(self.tab_button(tab, view, cx));
+        }
+        let brand = div()
+            .flex_1()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(9.))
+            .child(img(self.logo_icon.clone()).size(px(22.)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Eco"))
+            .child(div().text_xs().text_color(palette::dim()).child("dictado local"));
         div()
             .id("barra-superior")
             .flex_none()
@@ -740,11 +892,11 @@ impl DictationView {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .px_3()
-            .bg(rgb(0x191a1d))
+            .pl(px(16.))
+            .pr(px(10.))
+            .bg(rgba(0x080b0e59))
             .border_b_1()
-            .border_color(rgb(0x2b2d31))
+            .border_color(palette::line())
             // S8/L14: anywhere outside the buttons drags the window. The move
             // needs the press serial, so it starts inside the mouse-down event.
             .on_mouse_down(MouseButton::Left, |event, window, _cx| {
@@ -761,13 +913,51 @@ impl DictationView {
             .on_mouse_down(MouseButton::Right, |event, window, _cx| {
                 window.show_window_menu(event.position);
             })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x8a8a8a))
-                    .child("Eco · dictado local"),
-            )
-            .child(controls)
+            .child(brand)
+            .child(tabs)
+            .child(div().flex_1().flex().flex_row().justify_end().child(controls))
+    }
+
+    /// Rediseño S2: one tab of the bar. The press stops here so it never drags
+    /// the window; «Historial» and «Ajustes» look dim and do nothing while a
+    /// dictation is in progress.
+    fn tab_button(&self, tab: Tab, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = view.tab == tab;
+        let enabled = view.tabs_enabled || tab == Tab::Dictation;
+        let element = div()
+            .id(match tab {
+                Tab::Dictation => "pestana-dictar",
+                Tab::History => "pestana-historial",
+                Tab::Settings => "pestana-ajustes",
+            })
+            .h(px(32.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .rounded(px(9.))
+            .border_b_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(tab.label());
+        if selected {
+            element
+                .bg(palette::glass_selected())
+                .border_color(palette::accent())
+                .text_color(palette::text())
+        } else if enabled {
+            element
+                .border_color(rgba(0x00000000))
+                .text_color(palette::muted())
+                .cursor_pointer()
+                .hover(|style| style.bg(rgba(0xffffff0d)).text_color(palette::text()))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| this.select_tab(tab, cx)),
+                )
+        } else {
+            element
+                .border_color(rgba(0x00000000))
+                .text_color(rgba(0x868d9580))
+        }
     }
 
     /// One control of the bar (S8). The press stops here so the bar below never
@@ -787,7 +977,7 @@ impl DictationView {
             .items_center()
             .justify_center()
             .rounded_md()
-            .text_color(rgb(0xb8b8b8))
+            .text_color(palette::muted())
             .cursor_pointer()
             .hover(move |style| style.bg(hover_background).text_color(hover_text))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -811,399 +1001,619 @@ impl DictationView {
         }
     }
 
-    fn header(&self, view: &Presentation) -> impl IntoElement {
-        let (dot, dot_color) = match view.tone {
-            Tone::Idle => ("○", rgb(0x8a8a8a)),
-            Tone::Recording => ("●", rgb(0xe5484d)),
-            Tone::Working => ("◌", rgb(0xf5a623)),
-            Tone::Ready => ("✓", rgb(0x3fb950)),
-            Tone::Error => ("!", rgb(0xe5484d)),
-        };
-        div()
+    /// Rediseño S3: the «Dictar» tab — notices, the hero card with the record
+    /// button and, when there is text, the «Transcripción» card.
+    fn dictation_tab(&self, view: &Presentation, cx: &mut Context<Self>) -> AnyElement {
+        let mut column = div().flex().flex_col().gap(px(14.));
+        if let Some(error) = &view.error {
+            column = column.child(error_box(error.clone()));
+        }
+        if view.download_visible {
+            column = column.child(self.model_box(view));
+        }
+        if let Some(message) = &view.message {
+            column = column.child(div().text_sm().text_color(palette::muted()).child(message.clone()));
+        }
+        column = column.child(self.hero(view, cx));
+        if view.transcript_visible {
+            column = column.child(self.transcript_card(view, cx));
+        }
+        column.into_any_element()
+    }
+
+    fn hero(&self, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = div()
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            // S8: the status header stays draggable too, like the bar above it.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .child(div().text_2xl().text_color(dot_color).child(dot))
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(view.status.clone()),
-                    ),
-            )
-    }
-
-    fn level_meter(&self, level: f32) -> impl IntoElement {
-        let width = 320.0 * level.clamp(0.0, 1.0);
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(320.))
-                    .h(px(10.))
-                    .rounded_full()
-                    .bg(rgb(0x33363b))
-                    .child(
-                        div()
-                            .w(px(width))
-                            .h(px(10.))
-                            .rounded_full()
-                            .bg(rgb(0x3fb950)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x8a8a8a))
-                    .child("nivel del micrófono"),
-            )
-    }
-
-    fn progress_bar(&self, percent: u8, color: gpui::Rgba) -> impl IntoElement {
-        let width = 560.0 * (percent.min(100) as f32 / 100.0);
-        div()
-            .w_full()
-            .h(px(10.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(4.))
             .rounded_full()
-            .bg(rgb(0x33363b))
-            .child(div().w(px(width)).h(px(10.)).rounded_full().bg(color))
+            .border_1()
+            .border_color(palette::line())
+            .bg(rgba(0xffffff0f))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().size(px(9.)).rounded_full().bg(tone_color(view.tone)))
+            .child(view.status.clone());
+
+        let recording = view.has(Action::Stop);
+        let mut activity = div()
+            .flex_none()
+            .h(px(ACTIVITY_HEIGHT))
+            .w(px(360.))
+            .flex()
+            .items_center()
+            .justify_center();
+        activity = match view.progress {
+            Some(percent) => activity.child(progress_bar(percent)),
+            None => activity.child(level_meter(view.level)),
+        };
+
+        let mut others = div().flex().flex_row().flex_wrap().justify_center().gap(px(8.));
+        for action in &view.actions {
+            let (label, kind) = match action {
+                Action::Retry => ("Reintentar", ButtonKind::Neutral),
+                Action::Dismiss => ("Entendido", ButtonKind::Neutral),
+                Action::DownloadModels => ("Descargar modelos", ButtonKind::Primary),
+                // The record button and «Copiar» live elsewhere.
+                Action::Grab | Action::Stop | Action::Copy => continue,
+            };
+            let action = *action;
+            others = others.child(button(
+                format!("accion-{action:?}"),
+                label.to_string(),
+                kind,
+                false,
+                cx.listener(move |this, _: &MouseUpEvent, _window, cx| this.perform(action, cx)),
+            ));
+        }
+
+        let mut chips = div().flex().flex_row().flex_wrap().justify_center().gap(px(6.));
+        for chip in settings_chips(&self.state.settings, self.cuda) {
+            chips = chips.child(
+                div()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette::line())
+                    .bg(rgba(0xffffff0a))
+                    .text_xs()
+                    .text_color(palette::muted())
+                    .child(chip),
+            );
+        }
+
+        glass_card()
+            .items_center()
+            .gap(px(10.))
+            .px(px(20.))
+            .pt(px(22.))
+            .pb(px(18.))
+            .child(status)
+            .child(self.record_button(view, cx))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette::muted())
+                    .child(if recording { "Detener" } else { "Grabar" }),
+            )
+            .child(
+                div()
+                    .text_size(px(30.))
+                    .font_family("monospace")
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format_mmss(self.state.elapsed)),
+            )
+            .child(activity)
+            .child(others)
+            .child(chips)
     }
 
-    fn error_box(&self, error: &str) -> impl IntoElement {
-        div()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0x7a2b2b))
-            .bg(rgb(0x3a2020))
-            .p_4()
-            .child(div().text_color(rgb(0xffb4b4)).child(error.to_string()))
+    /// Rediseño S3: the big round button. A gradient ring around a dark disc;
+    /// red while recording, dimmed while Eco is busy and cannot record.
+    fn record_button(&self, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
+        let recording = view.has(Action::Stop);
+        let available = recording || view.has(Action::Grab);
+        let (ring, disc, glow) = if recording {
+            (
+                linear_gradient(
+                    135.,
+                    linear_color_stop(rgb(0xff7a88), 0.),
+                    linear_color_stop(palette::recording(), 1.),
+                ),
+                rgb(0x1a0b0e),
+                rgba(0xff3b4e73),
+            )
+        } else {
+            (accent_gradient(), rgb(0x0b1512), rgba(0x3ee8ff47))
+        };
+        let element = div()
+            .id("boton-grabar")
+            .flex_none()
+            .size(px(104.))
+            .rounded_full()
+            .p(px(1.5))
+            .bg(ring)
+            .shadow(vec![BoxShadow {
+                color: glow.into(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(28.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .bg(disc)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(self.mic_icon.clone()).size(px(44.))),
+            );
+        if available {
+            let action = if recording { Action::Stop } else { Action::Grab };
+            element
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.92))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| this.perform(action, cx)),
+                )
+        } else {
+            element.opacity(0.6)
+        }
     }
 
     fn model_box(&self, view: &Presentation) -> impl IntoElement {
         let mut box_ = div()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0x5c4a1a))
-            .bg(rgb(0x2f2a1a))
-            .p_4()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(10.))
+            .p(px(14.))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(rgba(0xf5c5426b))
+            .bg(rgba(0xf5c5421a))
             .child(
                 div()
                     .text_color(rgb(0xf5d36b))
                     .child("Modelos de transcripción (~1,6 GB, se verifican con SHA-256)."),
             );
         if let Some(percent) = view.download_percent {
-            box_ = box_.child(self.progress_bar(percent, rgb(0xf5a623)));
+            box_ = box_.child(progress_bar(percent));
         }
         box_
     }
 
-    fn actions(&self, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = div().flex().flex_row().flex_wrap().gap_3();
-        for action in &view.actions {
-            let (label, background) = match action {
-                Action::Grab => ("Grabar".to_string(), rgb(0x2f7d46)),
-                Action::Stop => ("Detener".to_string(), rgb(0xb3261e)),
-                Action::ShowTranscript => ("Ver transcripción".to_string(), rgb(0x33363b)),
-                Action::HideTranscript => ("Ocultar transcripción".to_string(), rgb(0x33363b)),
-                Action::Copy => (
-                    view.copy_label
-                        .clone()
-                        .unwrap_or_else(|| "Copiar".to_string()),
-                    rgb(0x33363b),
-                ),
-                Action::Retry => ("Reintentar".to_string(), rgb(0x33363b)),
-                Action::Dismiss => ("Entendido".to_string(), rgb(0x33363b)),
-                Action::DownloadModels => ("Descargar modelos".to_string(), rgb(0x8a6d1a)),
-                Action::ToggleSettings => ("Ajustes".to_string(), rgb(0x2b2d31)),
-                Action::ToggleHistory => ("Historial".to_string(), rgb(0x2b2d31)),
-            };
-            let action = *action;
-            row = row.child(button(
-                format!("accion-{action:?}"),
-                label,
-                background,
-                cx.listener(move |this, _: &MouseUpEvent, window, cx| {
-                    this.perform(action, window, cx);
-                }),
+    /// Rediseño S3: the editor card, shown whenever there is text.
+    fn transcript_card(&self, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
+        let copy_label = view.copy_label.clone().unwrap_or_else(|| "Copiar".to_string());
+        let mut actions = div().flex().flex_row().gap(px(8.)).mt(px(12.));
+        if view.has(Action::Copy) {
+            actions = actions.child(button(
+                "accion-Copy".to_string(),
+                copy_label,
+                ButtonKind::Primary,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| this.perform(Action::Copy, cx)),
             ));
         }
-        row
-    }
-
-    fn settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = settings_view(
-            &self.state.settings,
-            self.cuda,
-            &self.state.devices,
-            self.state.audio_usage,
-        );
-        let mut panel = div()
-            .id("settings-panel")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0x44474d))
-            .bg(rgb(0x24262a))
-            .p_4()
+        glass_card()
+            .id("transcript-panel")
+            .px(px(18.))
+            .py(px(16.))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(0xb8b8b8))
-                    .child("Ajustes"),
-            );
-        if view.microphone_missing {
-            panel = panel.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0xf5d36b))
-                    .child("El micrófono elegido no está conectado; se usará el del sistema."),
-            );
-        }
-        for (row_index, row) in view.rows.into_iter().enumerate() {
-            let mut choices = div().flex().flex_row().flex_wrap().gap_2();
-            for choice in row.choices {
-                let selected = choice.selected;
-                let value = choice.value;
-                choices = choices.child(button(
-                    format!("ajuste-{row_index}-{}", choice.label),
-                    choice.label,
-                    if selected {
-                        rgb(0x2f7d46)
-                    } else {
-                        rgb(0x33363b)
-                    },
-                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
-                        this.apply_settings(value.clone());
-                        cx.notify();
-                    }),
-                ));
-            }
-            panel = panel.child(
-                div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(12.))
+                    .mb(px(10.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Transcripción"))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(div().child(row.label))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(0x8ab4f8))
-                                    .child(row.value),
-                            ),
-                    )
-                    .child(choices),
-            );
-        }
-        panel = panel.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(button(
-                    "borrar-audios".to_string(),
-                    "Borrar audios ahora".to_string(),
-                    rgb(0xb3261e),
-                    cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
-                        let _ = this.commands.send(DriverCommand::DeleteAudios);
-                    }),
-                ))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0x8a8a8a))
-                        .child(view.audio_size),
-                ),
-        );
-        panel
+                            .text_sm()
+                            .text_color(palette::muted())
+                            .child("Corregí el texto antes de copiarlo."),
+                    ),
+            )
+            .child(
+                div()
+                    .id("transcript-editor")
+                    .w_full()
+                    .min_h(px(118.))
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(palette::line())
+                    .bg(palette::well())
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(self.editor.clone()),
+            )
+            .child(actions)
     }
 
-    fn history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Rediseño S4: the «Historial» tab, one glass card with the list.
+    fn history_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = history_view(
             true,
             &self.state.history,
             |path| path.exists(),
             self.history_confirm_all,
         );
-        let mut panel = div()
-            .id("history-panel")
+        let title = div()
             .flex()
-            .flex_col()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0x44474d))
-            .bg(rgb(0x24262a))
-            .p_4()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0xb8b8b8))
-                    .child("Historial (más reciente primero)"),
-            );
+            .flex_row()
+            .items_baseline()
+            .gap(px(6.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Historial"))
+            .child(div().text_sm().text_color(palette::muted()).child("· más reciente primero"));
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(title);
+        let mut card = glass_card().id("history-panel").px(px(18.)).py(px(16.));
         if view.rows.is_empty() {
-            panel = panel.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0x8a8a8a))
-                    .child("Todavía no hay dictados guardados."),
-            );
-            return panel;
+            return card
+                .child(header)
+                .child(
+                    div()
+                        .mt(px(12.))
+                        .text_sm()
+                        .text_color(palette::muted())
+                        .child("Todavía no hay dictados guardados."),
+                )
+                .into_any_element();
         }
         let mut delete_row = div()
             .flex()
             .flex_row()
-            .items_center()
             .flex_wrap()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(0xb8b8b8))
-                    .child(view.delete_label),
-            );
+            .items_center()
+            .gap(px(8.))
+            .child(div().text_sm().text_color(palette::muted()).child(view.delete_label));
         for delete_button in view.delete_buttons {
             let action = delete_button.action;
             delete_row = delete_row.child(button(
                 format!("historial-borrar-{action:?}"),
                 delete_button.label,
                 if matches!(action, HistoryDelete::All) {
-                    rgb(0xb3261e)
+                    ButtonKind::Danger
                 } else {
-                    rgb(0x33363b)
+                    ButtonKind::Neutral
                 },
+                true,
                 cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
                     this.delete_history(action, cx);
                 }),
             ));
         }
-        panel = panel.child(delete_row);
-        for row in view.rows {
+        header = header.child(delete_row);
+        card = card.child(header);
+        let mut list = div().flex().flex_col().mt(px(12.));
+        for (index, row) in view.rows.into_iter().enumerate() {
             let id = row.id;
-            let row_element = div()
+            let mut preview = div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .text_sm()
+                .gap(px(6.))
+                .overflow_hidden();
+            if !row.audio.is_empty() {
+                preview = preview.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(palette::line())
+                        .text_xs()
+                        .text_color(palette::dim())
+                        .child(row.audio),
+                );
+            }
+            preview = preview.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(row.preview),
+            );
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.))
+                .px(px(6.))
+                .py(px(10.))
                 .child(
                     div()
                         .flex_none()
-                        .w(px(120.))
+                        .w(px(118.))
+                        .text_sm()
                         .font_family("monospace")
+                        .text_color(palette::muted())
                         .child(row.date),
                 )
-                .child(div().flex_none().w(px(48.)).child(row.duration))
                 .child(
                     div()
                         .flex_none()
-                        .w(px(64.))
-                        .text_color(rgb(0x8a8a8a))
-                        .child(row.audio),
+                        .w(px(44.))
+                        .text_sm()
+                        .font_family("monospace")
+                        .text_color(palette::dim())
+                        .child(row.duration),
                 )
-                // The preview takes what is left and shrinks with the window, so
-                // the buttons stay inside the panel; long text ends in an ellipsis.
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(row.preview),
-                )
+                .child(preview)
                 .child(button(
                     format!("historial-ver-{id}"),
                     "Ver".to_string(),
-                    rgb(0x33363b),
+                    ButtonKind::Neutral,
+                    true,
                     cx.listener(move |this, _: &MouseUpEvent, window, cx| {
                         this.view_history_entry(id, window, cx);
                     }),
                 ))
                 .child(button(
                     format!("historial-copiar-{id}"),
-                    "Copiar".to_string(),
-                    rgb(0x33363b),
+                    history_copy_label(self.copied_entry, self.state.copied, id).to_string(),
+                    ButtonKind::Neutral,
+                    true,
                     cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
                         this.copy_history_entry(id, cx);
                         cx.notify();
                     }),
                 ));
-            panel = panel.child(row_element);
+            if index > 0 {
+                line = line.border_t_1().border_color(palette::line());
+            }
+            list = list.child(line);
         }
-        panel
+        card.child(list).into_any_element()
     }
 
-    fn transcript_panel(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("transcript-panel")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+    /// Rediseño S5: the «Ajustes» tab, one glass card per group of settings.
+    fn settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = settings_view(
+            &self.state.settings,
+            self.cuda,
+            &self.state.devices,
+            self.state.audio_usage,
+        );
+        let mut column = div().id("settings-panel").flex().flex_col().gap(px(14.));
+        for group in SettingsGroup::ALL {
+            let rows: Vec<(usize, &SettingsRow)> = view
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.group == group)
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let mut card = glass_card().px(px(18.)).py(px(16.)).child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(0xb8b8b8))
-                    .child("Corregí el texto antes de copiarlo."),
-            )
-            .child(
-                div()
-                    .id("transcript-editor")
-                    .w_full()
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .rounded_md()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette::dim())
+                    .mb(px(4.))
+                    .child(group.title().to_uppercase()),
+            );
+            if group == SettingsGroup::Dictation && view.microphone_missing {
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xf5d36b))
+                        .py(px(6.))
+                        .child("El micrófono elegido no está conectado; se usará el del sistema."),
+                );
+            }
+            for (position, (row_index, row)) in rows.into_iter().enumerate() {
+                card = card.child(self.settings_row(row_index, row, position > 0, cx));
+            }
+            if group == SettingsGroup::Storage {
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .mt(px(6.))
+                        .pt(px(12.))
+                        .border_t_1()
+                        .border_color(palette::line())
+                        .child(div().text_sm().text_color(palette::muted()).child(view.audio_size.clone()))
+                        .child(button(
+                            "borrar-audios".to_string(),
+                            "Borrar audios ahora".to_string(),
+                            ButtonKind::Danger,
+                            true,
+                            cx.listener(|this, _: &MouseUpEvent, _window, _cx| {
+                                let _ = this.commands.send(DriverCommand::DeleteAudios);
+                            }),
+                        )),
+                );
+            }
+            column = column.child(card);
+        }
+        column.into_any_element()
+    }
+
+    /// One setting: the name on the left and, on the right, a switch for
+    /// «Copiar automáticamente al terminar» or segmented choices otherwise.
+    fn settings_row(
+        &self,
+        row_index: usize,
+        row: &SettingsRow,
+        separated: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_switch = row
+            .choices
+            .iter()
+            .all(|choice| matches!(choice.value, SettingsValue::AutoCopy(_)));
+        let control = if is_switch {
+            let on = row.choices.iter().any(|choice| {
+                choice.selected && choice.value == SettingsValue::AutoCopy(true)
+            });
+            let knob = div()
+                .size(px(18.))
+                .rounded_full()
+                .bg(if on { palette::on_accent() } else { rgb(0xcfd4d9) });
+            let switch = div()
+                .id(format!("ajuste-{row_index}-interruptor"))
+                .flex_none()
+                .w(px(46.))
+                .h(px(26.))
+                .p(px(3.))
+                .rounded_full()
+                .border_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.apply_settings(SettingsValue::AutoCopy(!on));
+                        cx.notify();
+                    }),
+                )
+                .child(knob);
+            let switch = if on {
+                switch.justify_end().border_color(rgba(0x00000000)).bg(accent_gradient())
+            } else {
+                switch
+                    .justify_start()
+                    .border_color(palette::line_strong())
+                    .bg(rgba(0xffffff14))
+            };
+            switch.into_any_element()
+        } else {
+            let mut segmented = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(palette::line())
+                .bg(rgba(0x00000040));
+            for choice in &row.choices {
+                let value = choice.value.clone();
+                let option = div()
+                    .id(format!("ajuste-{row_index}-{}", choice.label))
+                    .h(px(30.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
                     .border_1()
-                    .border_color(rgb(0x44474d))
-                    .bg(rgb(0x151619))
-                    .p_3()
-                    .child(self.editor.clone()),
-            )
+                    .cursor_pointer()
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                            this.apply_settings(value.clone());
+                            cx.notify();
+                        }),
+                    )
+                    .child(choice.label.clone());
+                segmented = segmented.child(if choice.selected {
+                    option
+                        .bg(palette::glass_selected())
+                        .border_color(rgba(0x3ee8ff8c))
+                        .text_color(palette::text())
+                } else {
+                    option
+                        .border_color(rgba(0x00000000))
+                        .text_color(palette::muted())
+                        .hover(|style| style.text_color(palette::text()))
+                });
+            }
+            segmented.into_any_element()
+        };
+        let mut line = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .py(px(11.))
+            .child(div().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
+            .child(control);
+        if separated {
+            line = line.border_t_1().border_color(palette::line());
+        }
+        line
     }
 }
 
-/// Small flat button used by the settings and history panels.
-fn button(
-    id: String,
-    label: String,
-    background: gpui::Rgba,
-    on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+/// A translucent red box for errors, above the hero card.
+fn error_box(text: String) -> impl IntoElement {
     div()
-        .id(id)
-        .flex_none()
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(background)
-        .text_color(rgb(0xffffff))
-        .cursor_pointer()
-        .hover(|style| style.opacity(0.85))
-        .on_mouse_up(MouseButton::Left, on_click)
-        .child(label)
+        .p(px(14.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(rgba(0xff6b6b66))
+        .bg(rgba(0xff3b4e1f))
+        .text_color(rgb(0xffb4b4))
+        .child(text)
+}
+
+/// Rediseño S3: bars that rise with the microphone level while recording and
+/// rest flat and faint otherwise.
+fn level_meter(level: Option<f32>) -> impl IntoElement {
+    let mut meter = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(3.))
+        .h(px(28.))
+        .opacity(if level.is_some() { 1.0 } else { 0.35 });
+    let level = level.unwrap_or(0.0).clamp(0.0, 1.0);
+    for shape in METER_SHAPE {
+        meter = meter.child(
+            div()
+                .w(px(5.))
+                .h(px(4. + 22. * level * shape))
+                .rounded(px(3.))
+                .bg(accent_gradient()),
+        );
+    }
+    meter
+}
+
+/// A gradient progress bar that fills its slot.
+fn progress_bar(percent: u8) -> impl IntoElement {
+    div()
+        .w_full()
+        .h(px(8.))
+        .rounded(px(6.))
+        .bg(rgba(0xffffff14))
+        .child(
+            div()
+                .h_full()
+                .w(relative(f32::from(percent.min(100)) / 100.))
+                .rounded(px(6.))
+                .bg(accent_gradient()),
+        )
 }
 
 /// Minimal multiline editor on plain gpui (gpui-component is incompatible).
@@ -1276,8 +1686,8 @@ impl Render for EditorView {
         let mut lines_column = div()
             .flex()
             .flex_col()
-            .font_family("monospace")
-            .text_size(px(15.));
+            .text_size(px(15.))
+            .line_height(px(23.));
         let text = self.editor.text();
         let lines: Vec<&str> = text.split('\n').collect();
         if text.is_empty() {
@@ -1298,7 +1708,7 @@ impl Render for EditorView {
                         .flex()
                         .flex_row()
                         .child(div().child(before))
-                        .child(div().w(px(2.)).h(px(18.)).bg(rgb(0x8ab4f8)))
+                        .child(div().w(px(2.)).h(px(18.)).bg(palette::accent()))
                         .child(div().child(after)),
                 );
             } else {

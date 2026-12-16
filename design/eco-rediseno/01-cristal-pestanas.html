@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eco — Cristal con pestañas</title>
+<style>
+:root{
+  --bg:#080b0e;--text:#e8eaed;--muted:#a7adb4;--dim:#868d95;
+  --accent:#3ee8ff;--accent2:#39ffb0;--rec:#ff3b4e;--ok:#3fb950;--danger:#ff6b6b;
+  --glass:rgba(255,255,255,.055);--glass-2:rgba(255,255,255,.095);--glass-3:rgba(255,255,255,.14);
+  --line:rgba(255,255,255,.11);--line-2:rgba(255,255,255,.2);
+  --mono:ui-monospace,"JetBrains Mono","DejaVu Sans Mono",monospace;
+  --sans:system-ui,"Inter","Segoe UI",Cantarell,Ubuntu,sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%}
+body{font:14px/1.45 var(--sans);color:var(--text);background:var(--bg);overflow:hidden}
+button,select,textarea{font:inherit;color:inherit}
+.window{position:relative;height:100vh;display:flex;flex-direction:column;isolation:isolate;overflow:hidden}
+/* The scene is drawn by the app itself, already soft: no backdrop blur is needed for the glass to read. */
+.scene{position:absolute;inset:-25%;z-index:-1;filter:blur(40px);
+  background:
+    radial-gradient(38% 30% at 18% 14%,rgba(57,255,176,0.48),transparent 70%),
+    radial-gradient(34% 36% at 86% 26%,rgba(62,232,255,0.42),transparent 70%),
+    radial-gradient(46% 34% at 46% 98%,rgba(46,92,255,0.35),transparent 70%),
+    var(--bg);
+  animation:drift 26s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate3d(-5%,4%,0) scale(1.06)}}
+.glass{background:var(--glass);border:1px solid var(--line);border-radius:18px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 12px 32px rgba(0,0,0,.32)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Top bar: brand · tabs · window controls; the whole bar drags */
+.bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;height:52px;padding:0 10px 0 16px;
+  border-bottom:1px solid var(--line);background:rgba(8,11,14,.35)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;letter-spacing:.2px}
+.brand small{font-weight:400;color:var(--dim)}
+.tabs{display:flex;gap:4px;padding:4px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+.tab{border:0;background:none;padding:6px 16px;border-radius:9px;color:var(--muted);cursor:pointer;min-height:32px}
+.tab:hover{color:var(--text);background:rgba(255,255,255,.05)}
+.tab[aria-selected="true"]{color:var(--text);background:var(--glass-3);box-shadow:inset 0 -2px 0 var(--accent)}
+.wc{justify-self:end;display:flex;gap:2px}
+.wc button{width:34px;height:30px;border:0;border-radius:8px;background:none;color:var(--muted);cursor:pointer}
+.wc button:hover{background:rgba(255,255,255,.08);color:var(--text)}
+.wc .close:hover{background:#c42b1c;color:#fff}
+
+main{flex:1;min-height:0;overflow:auto;padding:18px}
+[role=tabpanel][hidden]{display:none}
+.stack{display:flex;flex-direction:column;gap:14px}
+
+/* Dictar */
+.hero{display:grid;justify-items:center;gap:10px;padding:22px 20px 18px;text-align:center}
+.status{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid var(--line);font-weight:600}
+.status .dot{width:9px;height:9px;border-radius:50%;background:var(--dim)}
+[data-state=recording] .status .dot{background:var(--rec);box-shadow:0 0 10px var(--rec)}
+[data-state=working] .status .dot{background:var(--accent);box-shadow:0 0 10px var(--accent)}
+[data-state=ready] .status .dot{background:var(--ok)}
+.rec{position:relative;width:104px;height:104px;border-radius:50%;cursor:pointer;display:grid;place-items:center;
+  border:1.5px solid transparent;background:
+   linear-gradient(#0b1512,#0b1512) padding-box,
+   linear-gradient(135deg,var(--accent2),var(--accent)) border-box;
+  box-shadow:0 0 26px rgba(62,232,255,.28),inset 0 0 18px rgba(57,255,176,.10)}
+.rec:hover{box-shadow:0 0 36px rgba(62,232,255,.42),inset 0 0 18px rgba(57,255,176,.16)}
+.rec svg{width:44px;height:44px}
+[data-state=recording] .rec{background:linear-gradient(#1a0b0e,#1a0b0e) padding-box,linear-gradient(135deg,#ff7a88,var(--rec)) border-box;
+  box-shadow:0 0 32px rgba(255,59,78,.45)}
+[data-state=working] .rec{opacity:.6;cursor:progress}
+.rec-label{font-size:13px;color:var(--muted);margin-top:-2px}
+.timer{font:600 30px/1 var(--mono);letter-spacing:1px;font-variant-numeric:tabular-nums}
+.activity{height:30px;display:grid;place-items:center;width:min(360px,100%)}
+.meter{display:flex;align-items:center;gap:3px;height:28px}
+.meter i{width:5px;border-radius:3px;background:linear-gradient(var(--accent2),var(--accent));height:4px;opacity:.35;transition:height .12s}
+[data-state=recording] .meter i{opacity:1}
+.progress{width:100%;display:grid;gap:5px}
+.track{height:8px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden}
+.fill{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));border-radius:6px}
+.hint{margin:2px 0 0;color:var(--dim);font-size:13px}
+
+.card{padding:16px 18px}
+.card h2{margin:0;font-size:15px}
+.card header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:10px;flex-wrap:wrap}
+.muted{color:var(--muted);font-size:13px}
+textarea{width:100%;min-height:118px;resize:vertical;padding:12px 14px;border-radius:12px;border:1px solid var(--line);
+  background:rgba(0,0,0,.28);font:15px/1.55 var(--sans);caret-color:var(--accent)}
+.actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.btn{min-height:36px;padding:0 16px;border-radius:10px;border:1px solid var(--line-2);background:var(--glass-2);cursor:pointer}
+.btn:hover{background:var(--glass-3)}
+.btn.primary{border-color:transparent;color:#03201a;font-weight:600;background:linear-gradient(135deg,var(--accent2),var(--accent))}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.danger{border-color:rgba(255,107,107,.45);color:#ffc9c9;background:rgba(255,59,78,.12)}
+.btn.danger:hover{background:rgba(255,59,78,.22)}
+.btn.small{min-height:30px;padding:0 11px;font-size:13px;border-radius:8px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.chip{font-size:12px;color:var(--muted);padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+
+/* Historial */
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.toolbar .label{color:var(--muted);font-size:13px;margin-right:2px}
+.list{margin:12px 0 0;padding:0;list-style:none}
+.row{display:grid;grid-template-columns:118px 44px 1fr auto;gap:12px;align-items:center;padding:10px 6px;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.row:hover{background:rgba(255,255,255,.03);border-radius:10px}
+.date{font:12.5px var(--mono);color:var(--muted)}
+.dur{font:12.5px var(--mono);color:var(--dim);text-align:right}
+.preview{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.preview .noaudio{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:6px;padding:0 6px;margin-right:6px}
+.row .ops{display:flex;gap:6px}
+
+/* Ajustes */
+.group h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);margin:0 0 4px}
+.setting{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.group .setting:first-of-type{border-top:0}
+.setting .name{font-weight:500;flex:1 1 200px}
+.setting .desc{display:block;font-size:12.5px;color:var(--dim);font-weight:400}
+.seg{display:inline-flex;padding:3px;gap:2px;border-radius:10px;background:rgba(0,0,0,.25);border:1px solid var(--line)}
+.seg button{border:0;background:none;padding:5px 12px;border-radius:7px;color:var(--muted);cursor:pointer;min-height:30px}
+.seg button:hover{color:var(--text)}
+.seg button[aria-checked="true"]{background:var(--glass-3);color:var(--text);box-shadow:inset 0 0 0 1px rgba(62,232,255,.55)}
+select{min-height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line-2);background:rgba(0,0,0,.3)}
+.switch{width:46px;height:26px;border-radius:999px;border:1px solid var(--line-2);background:rgba(255,255,255,.08);position:relative;cursor:pointer}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#cfd4d9;transition:left .15s}
+.switch[aria-checked="true"]{background:linear-gradient(135deg,var(--accent2),var(--accent));border-color:transparent}
+.switch[aria-checked="true"]::after{left:23px;background:#03201a}
+.storage{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:6px;padding-top:12px;border-top:1px solid var(--line)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="window" id="win" data-state="idle">
+  <div class="scene" aria-hidden="true"></div>
+
+  <header class="bar">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="-8 -8 80 80" aria-hidden="true"><defs><linearGradient id="g1" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#39ffb0"/><stop offset="1" stop-color="#3ee8ff"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="#0b1512" stroke="url(#g1)" stroke-width="3"/><g fill="none" stroke="url(#g1)" stroke-width="4" stroke-linecap="round"><rect x="23" y="9" width="18" height="27" rx="9"/><path d="M17 28v2a15 15 0 0 0 30 0v-2M32 45v7M25 53h14"/></g></svg>
+      Eco <small>dictado local</small>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Secciones">
+      <button class="tab" role="tab" id="t-dictar" aria-controls="p-dictar" aria-selected="true">Dictar</button>
+      <button class="tab" role="tab" id="t-historial" aria-controls="p-historial" aria-selected="false" tabindex="-1">Historial</button>
+      <button class="tab" role="tab" id="t-ajustes" aria-controls="p-ajustes" aria-selected="false" tabindex="-1">Ajustes</button>
+    </nav>
+    <div class="wc">
+      <button aria-label="Minimizar">—</button><button aria-label="Maximizar">▢</button><button class="close" aria-label="Cerrar">✕</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- DICTAR -->
+    <section role="tabpanel" id="p-dictar" aria-labelledby="t-dictar" class="stack">
+      <div class="hero glass">
+        <div class="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Listo</span></div>
+        <button class="rec" id="rec" aria-label="Grabar">
+          <svg viewBox="0 0 64 64" fill="none" stroke="url(#g1)" stroke-width="3.4" stroke-linecap="round" id="recIcon"><rect x="23" y="9" width="18" height="27" rx="9"/><path d="M17 28v2a15 15 0 0 0 30 0v-2M32 45v7M25 53h14"/></svg>
+        </button>
+        <div class="rec-label" id="recLabel">Grabar</div>
+        <div class="timer" id="timer">00:00</div>
+        <div class="activity">
+          <div class="meter" id="meter" aria-label="nivel del micrófono"></div>
+          <div class="progress" id="progress" hidden><div class="track"><div class="fill" id="fill"></div></div><span class="muted" id="ptext">Transcribiendo… 0 %</span></div>
+        </div>
+        <div class="chips" aria-label="Ajustes en uso">
+          <span class="chip">Español</span><span class="chip">GPU</span><span class="chip">Copia automática</span>
+        </div>
+      </div>
+
+      <div class="glass card" id="transcript">
+        <header><h2>Transcripción</h2><span class="muted">Corregí el texto antes de copiarlo.</span></header>
+        <label class="muted" for="txt" style="position:absolute;left:-9999px">Texto transcripto</label>
+        <textarea id="txt" placeholder="Escribí o pegá la transcripción…">Mañana a las diez tengo la revisión del rediseño de Eco. Hay que llevar las tres propuestas de la ventana y decidir si nos quedamos con el estilo de cristal.</textarea>
+        <div class="actions">
+          <button class="btn primary" data-copy>Copiar</button>
+          <button class="btn">Reintentar</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- HISTORIAL -->
+    <section role="tabpanel" id="p-historial" aria-labelledby="t-historial" hidden>
+      <div class="glass card">
+        <header><h2>Historial <span class="muted">· más reciente primero</span></h2>
+          <div class="toolbar"><span class="label">Borrar:</span>
+            <button class="btn small">1 día</button><button class="btn small">7 días</button><button class="btn small">30 días</button>
+            <button class="btn small danger" id="todo">Todo</button></div>
+        </header>
+        <ul class="list">
+          <li class="row"><span class="date">2026-12-15 18:42</span><span class="dur">0:42</span><span class="preview">Mañana a las diez tengo la revisión del rediseño de Eco. Hay que llevar las tres propuestas…</span><span class="ops"><button class="btn small">Ver</button><button class="btn small" data-copy>Copiar</button></span></li>
+          <li class="row"><span class="date">2026-12-15 13:05</span><span class="dur">1:18</span><span class="preview">Revisar que el ícono de la barra vuelva a gris después del check verde y que no se pierda…</span><span class="ops"><button class="btn small">Ver</button><button class="btn small" data-copy>Copiar</button></span></li>
+          <li class="row"><span class="date">2026-12-15 09:31</span><span class="dur">0:19</span><span class="preview">Comprar café, leche y pilas para el micrófono inalámbrico.</span><span class="ops"><button class="btn small">Ver</button><button class="btn small" data-copy>Copiar</button></span></li>
+          <li class="row"><span class="date">2026-12-14 22:10</span><span class="dur">2:47</span><span class="preview"><span class="noaudio">sin audio</span>Notas de la reunión: el cliente quiere la entrega el viernes y pide un reporte semanal…</span><span class="ops"><button class="btn small">Ver</button><button class="btn small" data-copy>Copiar</button></span></li>
+          <li class="row"><span class="date">2026-12-14 17:56</span><span class="dur">0:33</span><span class="preview"><span class="noaudio">sin audio</span>Okay, this is the first test. For me, the dictation works as expected.</span><span class="ops"><button class="btn small">Ver</button><button class="btn small" data-copy>Copiar</button></span></li>
+          <li class="row"><span class="date">2026-12-13 11:02</span><span class="dur">1:05</span><span class="preview"><span class="noaudio">sin audio</span>Correo para Laura: te paso el presupuesto actualizado con el cambio de proveedor…</span><span class="ops"><button class="btn small">Ver</button><button class="btn small" data-copy>Copiar</button></span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- AJUSTES -->
+    <section role="tabpanel" id="p-ajustes" aria-labelledby="t-ajustes" class="stack" hidden>
+      <div class="glass card group">
+        <h2>Dictado</h2>
+        <div class="setting"><span class="name">Idioma<span class="desc">Automático detecta cambios de idioma a mitad del dictado.</span></span>
+          <div class="seg" role="radiogroup" aria-label="Idioma"><button role="radio" aria-checked="true">Español</button><button role="radio" aria-checked="false">Inglés</button><button role="radio" aria-checked="false">Automático</button></div></div>
+        <div class="setting"><label class="name" for="mic">Micrófono</label>
+          <select id="mic"><option>Predeterminado del sistema</option><option>Blue Yeti USB</option><option>Micrófono interno</option></select></div>
+        <div class="setting"><span class="name" id="auto-l">Copiar automáticamente al terminar</span>
+          <button class="switch" role="switch" aria-checked="true" aria-labelledby="auto-l"></button></div>
+      </div>
+      <div class="glass card group">
+        <h2>Almacenamiento</h2>
+        <div class="setting"><span class="name">Conservar audios</span>
+          <div class="seg" role="radiogroup" aria-label="Conservar audios"><button role="radio" aria-checked="true">1 día</button><button role="radio" aria-checked="false">7 días</button><button role="radio" aria-checked="false">30 días</button><button role="radio" aria-checked="false">Nunca</button></div></div>
+        <div class="setting"><span class="name">Conservar historial</span>
+          <div class="seg" role="radiogroup" aria-label="Conservar historial"><button role="radio" aria-checked="false">1 día</button><button role="radio" aria-checked="false">7 días</button><button role="radio" aria-checked="false">30 días</button><button role="radio" aria-checked="true">Nunca</button></div></div>
+        <div class="storage"><span class="muted">Audios: 381 MB</span><button class="btn danger small">Borrar audios ahora</button></div>
+      </div>
+      <div class="glass card group">
+        <h2>Rendimiento</h2>
+        <div class="setting"><span class="name">Aceleración</span>
+          <div class="seg" role="radiogroup" aria-label="Aceleración"><button role="radio" aria-checked="true">Automática</button><button role="radio" aria-checked="false">CPU</button><button role="radio" aria-checked="false">GPU</button></div></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Tabs
+  const tabs = $$('[role=tab]');
+  const select = t => tabs.forEach(x => { const on = x === t; x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1;
+    document.getElementById(x.getAttribute('aria-controls')).hidden = !on; });
+  tabs.forEach((t, i) => { t.onclick = () => select(t);
+    t.onkeydown = e => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; select(n); n.focus(); } }; });
+  // Segments and switches
+  $$('.seg').forEach(g => g.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+    g.querySelectorAll('button').forEach(x => x.setAttribute('aria-checked', x === b)); }));
+  $$('.switch').forEach(s => s.onclick = () => s.setAttribute('aria-checked', s.getAttribute('aria-checked') !== 'true'));
+  // Copy feedback
+  $$('[data-copy]').forEach(b => b.onclick = () => { b.textContent = 'Copiado ✓'; setTimeout(() => b.textContent = 'Copiar', 2000); });
+  // Two-click "Todo"
+  const todo = $('#todo'); let armed = false;
+  todo.onclick = () => { armed = !armed; todo.textContent = armed ? '¿Seguro? Borrar todo' : 'Todo'; };
+  // Recording cycle: Listo → Grabando → Transcribiendo → Listo
+  const win = $('#win'), meter = $('#meter');
+  for (let i = 0; i < 28; i++) meter.appendChild(document.createElement('i'));
+  const bars = [...meter.children];
+  let state = 'idle', t0 = 0, tick = null;
+  const setState = s => { state = s; win.dataset.state = s;
+    $('#statusText').textContent = { idle: 'Listo', recording: 'Grabando', working: 'Transcribiendo…', ready: 'Listo' }[s];
+    $('#recLabel').textContent = s === 'recording' ? 'Detener' : 'Grabar';
+    $('#rec').setAttribute('aria-label', s === 'recording' ? 'Detener' : 'Grabar');
+    meter.hidden = s === 'working'; $('#progress').hidden = s !== 'working'; };
+  const fmt = ms => { const t = Math.floor(ms / 1000); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
+  $('#rec').onclick = () => {
+    if (state === 'working') return;
+    if (state !== 'recording') { setState('recording'); t0 = Date.now(); clearInterval(tick);
+      tick = setInterval(() => { $('#timer').textContent = fmt(Date.now() - t0);
+        bars.forEach((b, i) => b.style.height = reduce ? '14px' : (4 + Math.abs(Math.sin(Date.now() / 180 + i * .7)) * 22 * Math.random()) + 'px'); }, 110);
+      return; }
+    clearInterval(tick); bars.forEach(b => b.style.height = '4px'); setState('working');
+    let p = 0; const run = setInterval(() => { p = Math.min(100, p + (reduce ? 100 : 4));
+      $('#fill').style.width = p + '%'; $('#ptext').textContent = 'Transcribiendo… ' + p + ' %';
+      $('#statusText').textContent = 'Transcribiendo… ' + p + ' %';
+      if (p === 100) { clearInterval(run); setState('ready'); } }, 70);
+  };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "01-cristal-pestanas.html",
+  "handoffs": {
+    "01-cristal-pestanas.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-12-16T00:24:41.368Z",
+      "startedAt": "2026-12-16T00:24:44.229Z",
+      "implementedAt": "2026-12-16T00:39:57.441Z",
+      "note": "Implementado en GPUI (230533d + ajustes de verificación). App nativa Wayland: sin URL de vista previa; el usuario la verifica abriendo Eco."
+    }
+  }
+}
