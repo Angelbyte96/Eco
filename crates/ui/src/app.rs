@@ -26,7 +26,7 @@ use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
     Action, HistoryDelete, METER_BARS, Presentation, SettingsGroup, SettingsRow, SettingsValue,
     Tab, Tone,
-    UiSection, UiState, format_mmss, history_copy_confirmed, history_view, meter_bars, present, settings_chips,
+    UiSection, UiState, format_mmss, format_history_date, history_copy_confirmed, history_view, meter_bars, present, settings_chips,
     settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
@@ -113,6 +113,11 @@ mod palette {
     /// Dark wells: the editor and the segmented controls.
     pub fn well() -> Rgba {
         rgba(0x00000047)
+    }
+    /// Rediseño S9: the modal card, darker than the glass so text reads well
+    /// over the dimmed window.
+    pub fn modal() -> Rgba {
+        rgba(0x10161cf2)
     }
     /// Text on the bright gradient of the primary button and the switch.
     pub fn on_accent() -> Rgba {
@@ -294,6 +299,10 @@ impl Shell {
 struct DictationView {
     state: UiState,
     editor: Entity<EditorView>,
+    /// Rediseño S9: the editor of the «Ver» modal, separate from «Dictar».
+    modal_editor: Entity<EditorView>,
+    /// Rediseño S9: the history entry open in the «Ver» modal.
+    history_modal: Option<i64>,
     commands: Sender<DriverCommand>,
     cuda: bool,
     clipboard: Arc<dyn Clipboard>,
@@ -327,6 +336,7 @@ impl DictationView {
         let _ = channels.commands.send(DriverCommand::LoadDevices);
         let _ = channels.commands.send(DriverCommand::LoadHistory);
         let editor = cx.new(EditorView::new);
+        let modal_editor = cx.new(EditorView::new);
         let events = channels.events.clone();
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv_async().await {
@@ -339,6 +349,8 @@ impl DictationView {
         Self {
             state: UiState::default(),
             editor,
+            modal_editor,
+            history_modal: None,
             commands: channels.commands,
             cuda: channels.cuda,
             clipboard: clipboard(),
@@ -376,6 +388,7 @@ impl DictationView {
                     self.state.level = 0.0;
                     self.state.level_history.clear();
                     // Rediseño S2: a new recording brings the window back to «Dictar».
+                    self.close_history_modal(cx);
                     self.state.select_tab(Tab::Dictation);
                     self.state.history_editing = false;
                 }
@@ -449,6 +462,7 @@ impl DictationView {
         }
         // Changing tab cancels a pending «Todo» confirmation (S4).
         self.history_confirm_all = false;
+        self.close_history_modal(cx);
         if self.state.tab != tab {
             // S12: leaving «Dictar» keeps the edits of the open history entry,
             // as hiding the old transcript panel did.
@@ -605,25 +619,150 @@ impl DictationView {
         }
     }
 
+    /// Rediseño S9: «Ver» opens the entry in a modal over «Historial», with
+    /// the full text ready to edit and copy.
     fn view_history_entry(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.history_confirm_all = false;
-        // Keep the edits of the entry that was open before switching (S12).
-        self.save_current_edit(cx);
+        self.close_history_modal(cx);
         let Some(item) = self.state.history.iter().find(|item| item.id == id) else {
             return;
         };
         let text = item.text.clone();
-        self.editor.update(cx, |editor, cx| {
+        self.modal_editor.update(cx, |editor, cx| {
             editor.editor.set_text(text);
             cx.notify();
         });
-        self.history_id = Some(id);
-        // Rediseño S4: «Ver» opens the entry in the editor of «Dictar».
-        self.state.select_tab(Tab::Dictation);
-        self.state.history_editing = true;
-        let focus = self.editor.read(cx).focus_handle.clone();
+        self.history_modal = Some(id);
+        let focus = self.modal_editor.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Rediseño S9: saves the modal text when it changed (the history marks
+    /// the entry «editado») and closes the modal.
+    fn close_history_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.history_modal.take() else {
+            return;
+        };
+        self.save_modal_edit(id, cx);
+        cx.notify();
+    }
+
+    /// Rediseño S9: sends the modal text to the history only when it differs
+    /// from the stored one.
+    fn save_modal_edit(&mut self, id: i64, cx: &mut Context<Self>) {
+        let text = self.modal_editor.read(cx).editor.text().to_string();
+        let stored = self.state.history.iter().find(|item| item.id == id);
+        if stored.is_some_and(|item| item.text != text) {
+            let _ = self
+                .commands
+                .send(DriverCommand::SaveHistoryText { id, text });
+        }
+    }
+
+    /// Rediseño S8/S9: copies the modal text, shows the check and saves an edit.
+    fn copy_history_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.history_modal else {
+            return;
+        };
+        let text = self.modal_editor.read(cx).editor.text().to_string();
+        match self.clipboard.set_text(&text) {
+            Ok(()) => {
+                self.copied_entry = Some(id);
+                self.show_copy_feedback(cx);
+            }
+            Err(err) => {
+                warn!(error = %err, "no se pudo copiar la entrada del historial");
+                self.state.notice = Some(err);
+            }
+        }
+        self.save_modal_edit(id, cx);
+        cx.notify();
+    }
+
+    /// Rediseño S9: the «Ver» modal; the backdrop blocks the list behind it.
+    fn history_modal(&self, id: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let item = self.state.history.iter().find(|item| item.id == id)?;
+        let text_changed = self.modal_editor.read(cx).editor.text() != item.text.as_str();
+        let mut title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Dictado"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette::muted())
+                    .child(format!(
+                        "· {} · {}",
+                        format_history_date(&item.created_at),
+                        format_mmss(item.duration)
+                    )),
+            );
+        if item.edited || text_changed {
+            title = title.child(edited_mark());
+        }
+        let actions = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .gap(px(8.))
+            .mt(px(12.))
+            .child(button(
+                "historial-modal-cerrar".to_string(),
+                "Cerrar".to_string(),
+                ButtonKind::Neutral,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| this.close_history_modal(cx)),
+            ))
+            .child(self.copy_button(
+                "historial-modal-copiar".to_string(),
+                history_copy_confirmed(self.copied_entry, self.state.copied, id),
+                ButtonKind::Primary,
+                false,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| this.copy_history_modal(cx)),
+            ));
+        let card = glass_card()
+            .id("historial-modal")
+            .w_full()
+            .max_w(px(560.))
+            .bg(palette::modal())
+            .px(px(18.))
+            .py(px(16.))
+            .child(title.mb(px(10.)))
+            .child(
+                div()
+                    .id("historial-modal-editor")
+                    .w_full()
+                    .min_h(px(160.))
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(palette::line())
+                    .bg(palette::well())
+                    .px(px(14.))
+                    .py(px(12.))
+                    .child(self.modal_editor.clone()),
+            )
+            .child(actions);
+        Some(
+            div()
+                .id("historial-modal-fondo")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.))
+                .bg(rgba(0x00000099))
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// Starts the single feedback timer; no continuous redraws (S9). The new
@@ -688,7 +827,25 @@ impl Render for DictationView {
                     .child(top_bar)
                     .child(main),
             )
+            .children(
+                self.history_modal
+                    .filter(|_| view.tab == Tab::History)
+                    .and_then(|id| self.history_modal(id, cx)),
+            )
     }
+}
+
+/// Rediseño S9: the short «editado» mark of a changed history entry.
+fn edited_mark() -> impl IntoElement {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgba(0x3ee8ff59))
+        .text_xs()
+        .text_color(palette::accent())
+        .child("editado")
 }
 
 /// Rediseño S1: the soft background the glass sits on. GPUI cannot blur what
@@ -1391,6 +1548,9 @@ impl DictationView {
                         .text_color(palette::dim())
                         .child(row.audio),
                 );
+            }
+            if !row.edited.is_empty() {
+                preview = preview.child(edited_mark());
             }
             preview = preview.child(
                 div()
