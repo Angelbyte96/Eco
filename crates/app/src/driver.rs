@@ -19,9 +19,9 @@ use eco_capture::{
 };
 use eco_core::{
     AppPaths, AudioEntry, BackendChoice, CleanupMode, CleanupPlan, DictationState,
-    DriverCommand, DriverEvent, DriverMode, Effect, HistoryCleanup, HistoryEntry, HistoryItem,
-    HistoryRetention, Input, LocalDate, MicrophoneInfo, ModelStatus, Session, Settings, Snapshot,
-    UserError, cleanup_plan, history_cleanup_plan, plan_backends,
+    DriverCommand, DriverEvent, DriverMode, Effect, HistoryCleanup, HistoryCleanupCounts,
+    HistoryEntry, HistoryItem, HistoryRetention, Input, LocalDate, MicrophoneInfo, ModelStatus,
+    Session, Settings, Snapshot, UserError, cleanup_plan, history_cleanup_plan, plan_backends,
 };
 use eco_history::{History, NewEntry};
 use eco_ipc::{Reply, Request};
@@ -667,15 +667,35 @@ impl Driver {
         ));
     }
 
-    /// Sends the full history, newest first (S12).
+    /// S10: how many entries each range of the delete modal would remove. It
+    /// uses [`Self::history_plan`], the very plan the deletion applies, so the
+    /// «Borrar N entradas» count never promises something the cleanup keeps.
+    fn history_cleanup_preview(&self, items: &[HistoryItem]) -> HistoryCleanupCounts {
+        let count = |cleanup| self.history_plan(items, cleanup).0.len();
+        HistoryCleanupCounts {
+            older_than_1_day: count(HistoryCleanup::OlderThanDays(1)),
+            older_than_7_days: count(HistoryCleanup::OlderThanDays(7)),
+            older_than_30_days: count(HistoryCleanup::OlderThanDays(30)),
+            everything: count(HistoryCleanup::Everything),
+        }
+    }
+
+    /// Sends the full history, newest first (S12), and the delete preview (S10).
     fn send_history(&mut self) {
         let Some(history) = &self.history else {
             let _ = self.events.send(DriverEvent::History(Vec::new()));
+            let _ = self
+                .events
+                .send(DriverEvent::HistoryCleanupPreview(HistoryCleanupCounts::default()));
             return;
         };
         match history.list() {
             Ok(items) => {
+                let preview = self.history_cleanup_preview(&items);
                 let _ = self.events.send(DriverEvent::History(items));
+                let _ = self
+                    .events
+                    .send(DriverEvent::HistoryCleanupPreview(preview));
             }
             Err(err) => {
                 warn!(error = %err, "no se pudo leer el historial");
@@ -2495,6 +2515,48 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, DriverEvent::Notice(_))),
             "sin fallos no hay aviso"
+        );
+        h.finish();
+    }
+
+    #[test]
+    fn the_driver_previews_how_many_entries_each_delete_range_removes() {
+        // S10: el modal dice «Borrar N entradas» sin borrar nada; N sale del
+        // mismo plan que usa el borrado real.
+        let mut h = Harness::new("history-delete-preview");
+        let recordings = h.driver.paths.recordings_dir.clone();
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        for (days, name) in [(0, "hoy.wav"), (2, "dos.wav"), (8, "ocho.wav"), (40, "cuarenta.wav")] {
+            insert_history(&history, &recordings.join(name), &days_ago(days), name);
+        }
+        // Una fecha ilegible solo la borra «Todo» (S6).
+        insert_history(&history, &recordings.join("ilegible.wav"), "ayer", "ilegible");
+        h.driver.history = Some(history);
+
+        h.driver.send_history();
+
+        let preview = h
+            .events
+            .try_iter()
+            .find_map(|event| match event {
+                DriverEvent::HistoryCleanupPreview(counts) => Some(counts),
+                _ => None,
+            })
+            .expect("el driver cuenta las entradas antes de borrar");
+        assert_eq!(
+            preview,
+            HistoryCleanupCounts {
+                older_than_1_day: 3,
+                older_than_7_days: 2,
+                older_than_30_days: 1,
+                everything: 5,
+            }
+        );
+        let history = h.driver.history.as_ref().expect("historial");
+        assert_eq!(
+            history.list().expect("listar").len(),
+            5,
+            "contar no borra nada"
         );
         h.finish();
     }

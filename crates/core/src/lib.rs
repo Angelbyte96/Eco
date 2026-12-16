@@ -24,7 +24,7 @@ pub use cleanup::{
     AudioEntry, CleanupMode, CleanupPlan, DeletableAudio, LocalDate, cleanup_plan, format_size,
 };
 pub use history_cleanup::{
-    HistoryCleanup, HistoryCleanupPlan, HistoryEntry, history_cleanup_plan,
+    HistoryCleanup, HistoryCleanupCounts, HistoryCleanupPlan, HistoryEntry, history_cleanup_plan,
 };
 pub use settings::{
     Acceleration, AudioRetention, BackendChoice, BackendPlan, HistoryRetention, Language,

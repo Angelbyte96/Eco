@@ -117,6 +117,21 @@ pub fn history_cleanup_plan(
     plan
 }
 
+/// S10: how many entries each range of the «Borrar historial…» modal would
+/// delete, so the confirm button can name the count before anything is
+/// deleted. The driver fills it with the same plan the deletion itself uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HistoryCleanupCounts {
+    /// Entries «más de 1 día» would delete.
+    pub older_than_1_day: usize,
+    /// Entries «más de 7 días» would delete.
+    pub older_than_7_days: usize,
+    /// Entries «más de 30 días» would delete.
+    pub older_than_30_days: usize,
+    /// Entries «Todo» would delete, unparsable dates included (S6).
+    pub everything: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

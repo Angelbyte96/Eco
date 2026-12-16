@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::error::UserError;
-use crate::history_cleanup::HistoryCleanup;
+use crate::history_cleanup::{HistoryCleanup, HistoryCleanupCounts};
 use crate::session::DictationState;
 use crate::settings::{Acceleration, AudioRetention, HistoryRetention, Language, Settings};
 
@@ -70,6 +70,9 @@ pub enum DriverEvent {
     Stopped,
     /// The full history, newest first (S12).
     History(Vec<HistoryItem>),
+    /// S10: entries each range of the history delete modal would remove; the
+    /// confirm button says «Borrar N entradas» before anything is deleted.
+    HistoryCleanupPreview(HistoryCleanupCounts),
     /// Id of the history entry for the transcript that just finished.
     HistorySaved(i64),
     /// Microphones offered by the settings selector (S13).
