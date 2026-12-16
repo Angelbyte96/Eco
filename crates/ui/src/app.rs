@@ -24,8 +24,9 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, DeleteModalClick, HistoryDeleteRange, METER_BARS, Presentation, SettingsGroup,
-    SettingsRow, SettingsValue, Tab, Tone, UiSection, UiState, delete_modal_click, delete_modal_view,
+    Action, DeleteModalClick, HistoryDeleteRange, METER_BARS, Presentation, SettingsControl,
+    SettingsGroup, SettingsRow, SettingsValue, Tab, Tone, UiSection, UiState, delete_modal_click,
+    delete_modal_view,
     format_history_date, format_mmss, history_copy_confirmed, history_view, meter_bars,
     modal_text_to_save, present, settings_chips, settings_view,
 };
@@ -318,6 +319,8 @@ struct DictationView {
     /// S10: the delete modal is open and this range is selected; nothing is
     /// deleted until the confirm button is pressed.
     delete_modal: Option<HistoryDeleteRange>,
+    /// S11: the settings row whose dropdown list is open, if any.
+    open_dropdown: Option<usize>,
     /// S2/S3: the top-bar indicator, kept in step with the dictation state.
     tray: Option<TrayHandle>,
     /// Rediseño S3: images decoded once and reused on every frame.
@@ -361,6 +364,7 @@ impl DictationView {
             copy_count: 0,
             copied_entry: None,
             delete_modal: None,
+            open_dropdown: None,
             tray: channels.tray,
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
             logo_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO_SVG.to_vec())),
@@ -391,6 +395,7 @@ impl DictationView {
                     // Rediseño S2: a new recording brings the window back to «Dictar».
                     self.close_history_modal(cx);
                     self.delete_modal = None;
+                    self.open_dropdown = None;
                     self.state.select_tab(Tab::Dictation);
                     self.state.history_editing = false;
                 }
@@ -465,6 +470,7 @@ impl DictationView {
         }
         // S10: changing tab closes the delete modal and deletes nothing.
         self.delete_modal = None;
+        self.open_dropdown = None;
         self.close_history_modal(cx);
         if self.state.tab != tab {
             // S12: leaving «Dictar» keeps the edits of the open history entry,
@@ -500,6 +506,7 @@ impl DictationView {
         self.state.open_section(section);
         // S10: opening a section closes the delete modal and deletes nothing.
         self.delete_modal = None;
+        self.open_dropdown = None;
         match section {
             UiSection::Transcript => info!("la bandeja abrió la transcripción"),
             UiSection::History => {
@@ -1808,114 +1815,273 @@ impl DictationView {
         column.into_any_element()
     }
 
-    /// One setting: the name on the left and, on the right, a switch for
-    /// «Copiar automáticamente al terminar» or segmented choices otherwise.
+    /// One setting: the name on the left and the control on the right. The
+    /// microphone opens a list under the row (S11); the rest keep the switch
+    /// for «Copiar automáticamente al terminar» or segmented choices (S5).
     fn settings_row(
         &self,
         row_index: usize,
         row: &SettingsRow,
         separated: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let is_switch = row
-            .choices
-            .iter()
-            .all(|choice| matches!(choice.value, SettingsValue::AutoCopy(_)));
-        let control = if is_switch {
-            let on = row.choices.iter().any(|choice| {
-                choice.selected && choice.value == SettingsValue::AutoCopy(true)
-            });
-            let knob = div()
-                .size(px(18.))
-                .rounded_full()
-                .bg(if on { palette::on_accent() } else { rgb(0xcfd4d9) });
-            let switch = div()
-                .id(format!("ajuste-{row_index}-interruptor"))
-                .flex_none()
-                .w(px(46.))
-                .h(px(26.))
-                .p(px(3.))
-                .rounded_full()
-                .border_1()
-                .flex()
-                .flex_row()
-                .items_center()
-                .cursor_pointer()
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
-                        this.apply_settings(SettingsValue::AutoCopy(!on));
-                        cx.notify();
-                    }),
-                )
-                .child(knob);
-            let switch = if on {
-                switch.justify_end().border_color(rgba(0x00000000)).bg(accent_gradient())
-            } else {
-                switch
-                    .justify_start()
-                    .border_color(palette::line_strong())
-                    .bg(rgba(0xffffff14))
-            };
-            switch.into_any_element()
-        } else {
-            let mut segmented = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(2.))
-                .p(px(3.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(palette::line())
-                .bg(rgba(0x00000040));
-            for choice in &row.choices {
-                let value = choice.value.clone();
-                let option = div()
-                    .id(format!("ajuste-{row_index}-{}", choice.label))
-                    .h(px(30.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.))
-                    .border_1()
-                    .cursor_pointer()
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
-                            this.apply_settings(value.clone());
-                            cx.notify();
-                        }),
-                    )
-                    .child(choice.label.clone());
-                segmented = segmented.child(if choice.selected {
-                    option
-                        .bg(palette::glass_selected())
-                        .border_color(rgba(0x3ee8ff8c))
-                        .text_color(palette::text())
-                } else {
-                    option
-                        .border_color(rgba(0x00000000))
-                        .text_color(palette::muted())
-                        .hover(|style| style.text_color(palette::text()))
-                });
-            }
-            segmented.into_any_element()
+    ) -> AnyElement {
+        let open = row.control == SettingsControl::Dropdown && self.open_dropdown == Some(row_index);
+        let control = match row.control {
+            SettingsControl::Switch => self.switch_control(row_index, row, cx),
+            SettingsControl::Dropdown => self.dropdown_field(row_index, row, open, cx),
+            SettingsControl::Segmented => self.segmented_control(row_index, row, cx),
         };
-        let mut line = div()
+        let head = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .py(px(11.))
             .child(div().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
             .child(control);
-        if separated {
-            line = line.border_t_1().border_color(palette::line());
+        let mut element = div()
+            .flex()
+            .flex_col()
+            .py(px(11.))
+            .child(head)
+            // S11: a press anywhere outside the open dropdown closes it.
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                if this.open_dropdown.take().is_some() {
+                    cx.notify();
+                }
+            }));
+        if open {
+            element = element.child(self.dropdown_list(row_index, row, cx));
         }
-        line
+        if separated {
+            element = element.border_t_1().border_color(palette::line());
+        }
+        element.into_any_element()
+    }
+
+    /// S5: the two-state switch of «Copiar automáticamente al terminar».
+    fn switch_control(
+        &self,
+        row_index: usize,
+        row: &SettingsRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on = row
+            .choices
+            .iter()
+            .any(|choice| choice.selected && choice.value == SettingsValue::AutoCopy(true));
+        let knob = div()
+            .size(px(18.))
+            .rounded_full()
+            .bg(if on { palette::on_accent() } else { rgb(0xcfd4d9) });
+        let switch = div()
+            .id(format!("ajuste-{row_index}-interruptor"))
+            .flex_none()
+            .w(px(46.))
+            .h(px(26.))
+            .p(px(3.))
+            .rounded_full()
+            .border_1()
+            .flex()
+            .flex_row()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                    this.apply_settings(SettingsValue::AutoCopy(!on));
+                    cx.notify();
+                }),
+            )
+            .child(knob);
+        let switch = if on {
+            switch
+                .justify_end()
+                .border_color(rgba(0x00000000))
+                .bg(accent_gradient())
+        } else {
+            switch
+                .justify_start()
+                .border_color(palette::line_strong())
+                .bg(rgba(0xffffff14))
+        };
+        switch.into_any_element()
+    }
+
+    /// S5: the choices side by side, one of them selected.
+    fn segmented_control(
+        &self,
+        row_index: usize,
+        row: &SettingsRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut segmented = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(2.))
+            .p(px(3.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(palette::line())
+            .bg(rgba(0x00000040));
+        for choice in &row.choices {
+            let value = choice.value.clone();
+            let option = div()
+                .id(format!("ajuste-{row_index}-{}", choice.label))
+                .h(px(30.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .border_1()
+                .cursor_pointer()
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.apply_settings(value.clone());
+                        cx.notify();
+                    }),
+                )
+                .child(choice.label.clone());
+            segmented = segmented.child(if choice.selected {
+                option
+                    .bg(palette::glass_selected())
+                    .border_color(rgba(0x3ee8ff8c))
+                    .text_color(palette::text())
+            } else {
+                option
+                    .border_color(rgba(0x00000000))
+                    .text_color(palette::muted())
+                    .hover(|style| style.text_color(palette::text()))
+            });
+        }
+        segmented.into_any_element()
+    }
+
+    /// S11: the closed field of the microphone row, showing the device in use.
+    fn dropdown_field(
+        &self,
+        row_index: usize,
+        row: &SettingsRow,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(format!("ajuste-{row_index}-desplegable"))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .h(px(32.))
+            .px(px(12.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if open {
+                rgba(0x3ee8ff8c)
+            } else {
+                palette::line()
+            })
+            .bg(if open {
+                palette::glass_selected()
+            } else {
+                rgba(0x00000040)
+            })
+            .text_color(palette::text())
+            .cursor_pointer()
+            .hover(|style| style.border_color(palette::line_strong()))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                    this.toggle_dropdown(row_index, cx);
+                }),
+            )
+            .child(div().child(row.value.clone()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette::muted())
+                    .child(if open { "▴" } else { "▾" }),
+            )
+            .into_any_element()
+    }
+
+    /// S11: every choice of the dropdown, the selected one marked; choosing a
+    /// device applies it and closes the list.
+    fn dropdown_list(
+        &self,
+        row_index: usize,
+        row: &SettingsRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut list = div()
+            .id(format!("ajuste-{row_index}-lista"))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .mt(px(8.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(palette::line())
+            .bg(rgba(0x121a20fa))
+            .shadow(vec![BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(20.),
+                spread_radius: px(0.),
+                inset: false,
+            }]);
+        for (index, choice) in row.choices.iter().enumerate() {
+            let value = choice.value.clone();
+            let option = div()
+                .id(format!("ajuste-{row_index}-opcion-{index}"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if choice.selected {
+                    palette::text()
+                } else {
+                    palette::muted()
+                })
+                .hover(|style| style.bg(rgba(0xffffff0d)).text_color(palette::text()))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.choose_dropdown(value.clone(), cx);
+                    }),
+                )
+                .child(div().child(choice.label.clone()));
+            list = list.child(if choice.selected {
+                option
+                    .bg(palette::glass_selected())
+                    .child(img(self.check_accent.clone()).size(px(14.)))
+            } else {
+                option
+            });
+        }
+        list.into_any_element()
+    }
+
+    /// S11: opens the list of the row, or closes it when it was already open.
+    fn toggle_dropdown(&mut self, row_index: usize, cx: &mut Context<Self>) {
+        self.open_dropdown = (self.open_dropdown != Some(row_index)).then_some(row_index);
+        cx.notify();
+    }
+
+    /// S11: choosing an option applies it and closes the list.
+    fn choose_dropdown(&mut self, value: SettingsValue, cx: &mut Context<Self>) {
+        self.apply_settings(value);
+        self.open_dropdown = None;
+        cx.notify();
     }
 }
 
