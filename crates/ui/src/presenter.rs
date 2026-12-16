@@ -545,12 +545,11 @@ pub fn settings_view(
 ///
 /// The acceleration only appears in CUDA builds, where it can be chosen.
 pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
-    let mut chips = vec![settings.language.label().to_string()];
+    // Rediseño S16: each chip names its setting, so «Automático» alone never
+    // leaves the user guessing what it refers to.
+    let mut chips = vec![format!("Idioma: {}", settings.language.label())];
     if cuda {
-        chips.push(match settings.acceleration {
-            Acceleration::Automatic => "Aceleración automática".to_string(),
-            other => other.label().to_string(),
-        });
+        chips.push(format!("Aceleración: {}", settings.acceleration.label()));
     }
     if settings.auto_copy {
         chips.push("Copia automática".to_string());
@@ -1039,25 +1038,26 @@ mod tests {
 
     #[test]
     fn settings_chips_show_the_settings_in_use() {
-        // S3: idioma, aceleración only with CUDA, «Copia automática» when on.
+        // S3/S16: each chip names its setting; aceleración only with CUDA,
+        // «Copia automática» when on.
         let mut settings = Settings::default();
-        assert_eq!(settings_chips(&settings, false), vec!["Español"]);
+        assert_eq!(settings_chips(&settings, false), vec!["Idioma: Español"]);
         settings.auto_copy = true;
         settings.language = Language::Automatic;
         settings.acceleration = Acceleration::Gpu;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Automático", "GPU", "Copia automática"]
+            vec!["Idioma: Automático", "Aceleración: GPU", "Copia automática"]
         );
         settings.acceleration = Acceleration::Automatic;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Automático", "Aceleración automática", "Copia automática"]
+            vec!["Idioma: Automático", "Aceleración: Automática", "Copia automática"]
         );
         settings.acceleration = Acceleration::Cpu;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Automático", "CPU", "Copia automática"]
+            vec!["Idioma: Automático", "Aceleración: CPU", "Copia automática"]
         );
     }
 
@@ -1722,7 +1722,7 @@ mod tests {
             auto_copy: true,
             ..Settings::default()
         };
-        assert_eq!(settings_chips(&settings, false), vec!["Español", "Copia automática"]);
+        assert_eq!(settings_chips(&settings, false), vec!["Idioma: Español", "Copia automática"]);
     }
 
     #[test]

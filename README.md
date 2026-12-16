@@ -118,8 +118,9 @@ porque GPUI no desenfoca lo que queda detrás de un panel. En la barra superior 
 pueden elegir en reposo o con el texto listo, y al empezar a grabar la ventana vuelve a **Dictar**.
 
 La pestaña **Dictar** muestra una tarjeta con el estado, un botón redondo grande para grabar, el
-cronómetro, el medidor (o la barra de progreso) y los ajustes en uso (idioma, aceleración en
-compilaciones con `cuda` y «Copia automática» si está activada):
+cronómetro, el medidor (o la barra de progreso) y los ajustes en uso, cada uno con su nombre
+(«Idioma: Español», «Aceleración: GPU» en compilaciones con `cuda` y «Copia automática» si está
+activada):
 
 - **Listo**: el botón dice **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
 - **Grabando**: punto rojo, el botón se pone rojo y dice **Detener**, cronómetro `mm:ss` y medidor de
