@@ -125,6 +125,10 @@ compilaciones con `cuda` y «Copia automática» si está activada):
 - **Grabando**: punto rojo, el botón se pone rojo y dice **Detener**, cronómetro `mm:ss` y medidor de
   nivel del micrófono: cada barra es una lectura reciente (la más nueva a la derecha) y la escala
   cubre la voz, de -50 dB a -6 dB, así que hablar bajo y alto se distingue. La grabación nunca se corta por silencio.
+- **Cronómetro**: mientras se graba marca la duración de la grabación en curso, sin leyenda. Al
+  terminar queda con la duración del último dictado y la leyenda **Último dictado**, para que se
+  sepa de dónde sale ese número (sigue ahí al cerrar y volver a abrir la ventana, incluso con el
+  proceso en la bandeja); sin ningún dictado todavía no hay cronómetro.
 - **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
 - **Listo ✓**: aparece debajo la tarjeta **Transcripción** con **Copiar**. Es un editor multilínea
   para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); un clic

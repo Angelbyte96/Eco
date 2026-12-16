@@ -1606,11 +1606,25 @@ impl DictationView {
                     .child(if recording { "Detener" } else { "Grabar" }),
             )
             .child(
+                // S15: the timer is the live one while recording and the last
+                // dictation's when quiet; only the latter carries its caption.
                 div()
-                    .text_size(px(30.))
-                    .font_family("monospace")
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format_mmss(self.state.elapsed)),
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(30.))
+                            .font_family("monospace")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(view.timer.clone().unwrap_or_else(|| format_mmss(self.state.elapsed))),
+                    )
+                    .children(view.timer_caption.clone().map(|caption| {
+                        div()
+                            .text_xs()
+                            .text_color(palette::muted())
+                            .child(caption)
+                    })),
             )
             .child(activity)
             .child(others)

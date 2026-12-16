@@ -61,6 +61,8 @@ pub struct Presentation {
     pub tone: Tone,
     pub status: String,
     pub timer: Option<String>,
+    /// S15: what the timer is, when it is not the live one: «Último dictado».
+    pub timer_caption: Option<String>,
     pub level: Option<f32>,
     pub progress: Option<u8>,
     pub message: Option<String>,
@@ -182,6 +184,7 @@ pub fn present(state: &UiState) -> Presentation {
         tone: Tone::Idle,
         status: String::from("Listo"),
         timer: None,
+        timer_caption: None,
         level: None,
         progress: None,
         message: None,
@@ -294,6 +297,20 @@ pub fn present(state: &UiState) -> Presentation {
             }
         }
         ModelStatus::Checking | ModelStatus::Ready => {}
+    }
+
+    // S15: a timer that is not the live one shows a finished dictation, so it
+    // carries «Último dictado»; while recording the timer is the current one.
+    if state.elapsed > Duration::ZERO {
+        presentation
+            .timer
+            .get_or_insert_with(|| format_mmss(state.elapsed));
+        if matches!(
+            state.dictation,
+            DictationState::Idle | DictationState::Ready { .. }
+        ) {
+            presentation.timer_caption = Some(String::from("Último dictado"));
+        }
     }
 
     presentation
@@ -846,6 +863,53 @@ mod tests {
         assert_eq!(view.timer.as_deref(), Some("01:15"));
         assert_eq!(view.level, Some(0.42));
         assert_eq!(view.actions, vec![Action::Stop]);
+    }
+
+    #[test]
+    fn an_idle_timer_after_a_dictation_says_it_is_the_last_one() {
+        // S15: el cronómetro quieto muestra la duración del último dictado y lo
+        // dice, para que al abrir la ventana no parezca un contador sin dueño.
+        let state = UiState {
+            elapsed: Duration::from_secs(63),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(view.timer.as_deref(), Some("01:03"));
+        assert_eq!(view.timer_caption.as_deref(), Some("Último dictado"));
+    }
+
+    #[test]
+    fn the_caption_stays_with_the_text_of_the_last_dictation() {
+        // S15: con el texto listo el cronómetro sigue siendo el último dictado.
+        let state = UiState {
+            dictation: ready("hola"),
+            elapsed: Duration::from_secs(5),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(view.timer.as_deref(), Some("00:05"));
+        assert_eq!(view.timer_caption.as_deref(), Some("Último dictado"));
+    }
+
+    #[test]
+    fn the_live_timer_of_a_recording_has_no_caption() {
+        // S15: mientras se graba, el cronómetro es el de ahora, no el pasado.
+        let state = UiState {
+            dictation: DictationState::Recording,
+            elapsed: Duration::from_secs(12),
+            ..UiState::default()
+        };
+        let view = present(&state);
+        assert_eq!(view.timer.as_deref(), Some("00:12"));
+        assert!(view.timer_caption.is_none());
+    }
+
+    #[test]
+    fn a_fresh_window_has_neither_timer_nor_caption() {
+        // S15: sin ningún dictado previo no hay marcador que explique.
+        let view = present(&UiState::default());
+        assert!(view.timer.is_none());
+        assert!(view.timer_caption.is_none());
     }
 
     #[test]
