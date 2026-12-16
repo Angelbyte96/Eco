@@ -26,7 +26,7 @@ use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
     Action, HistoryDelete, METER_BARS, Presentation, SettingsGroup, SettingsRow, SettingsValue,
     Tab, Tone,
-    UiSection, UiState, format_mmss, format_history_date, history_copy_confirmed, history_view, meter_bars, present, settings_chips,
+    UiSection, UiState, format_mmss, format_history_date, history_copy_confirmed, history_view, modal_text_to_save, meter_bars, present, settings_chips,
     settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
@@ -492,6 +492,8 @@ impl DictationView {
 
     /// S4: opens a section without toggling it, used by the tray menu.
     fn open_section(&mut self, section: UiSection, cx: &mut Context<Self>) {
+        // Rediseño S9: a tray line saves and closes the «Ver» modal like a tab.
+        self.close_history_modal(cx);
         self.state.open_section(section);
         // Opening a section cancels a pending «Todo» confirmation (S4).
         self.history_confirm_all = false;
@@ -652,8 +654,7 @@ impl DictationView {
     /// from the stored one.
     fn save_modal_edit(&mut self, id: i64, cx: &mut Context<Self>) {
         let text = self.modal_editor.read(cx).editor.text().to_string();
-        let stored = self.state.history.iter().find(|item| item.id == id);
-        if stored.is_some_and(|item| item.text != text) {
+        if let Some(text) = modal_text_to_save(&self.state.history, id, &text) {
             let _ = self
                 .commands
                 .send(DriverCommand::SaveHistoryText { id, text });
@@ -751,9 +752,12 @@ impl DictationView {
             div()
                 .id("historial-modal-fondo")
                 .absolute()
-                .top_0()
+                // Below the top bar: tabs and window buttons stay usable, and a
+                // tab change saves and closes the modal.
+                .top(px(TITLE_BAR_HEIGHT))
+                .bottom_0()
                 .left_0()
-                .size_full()
+                .right_0()
                 .occlude()
                 .flex()
                 .items_center()

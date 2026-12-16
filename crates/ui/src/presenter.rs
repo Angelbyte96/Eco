@@ -522,6 +522,16 @@ pub fn history_copy_confirmed(copied_entry: Option<i64>, copied: bool, id: i64) 
     copied && copied_entry == Some(id)
 }
 
+/// Rediseño S9: the text the «Ver» modal must save for entry `id` — only
+/// when the entry still exists and the text differs from the stored one.
+pub fn modal_text_to_save(history: &[HistoryItem], id: i64, text: &str) -> Option<String> {
+    history
+        .iter()
+        .find(|item| item.id == id)
+        .filter(|item| item.text != text)
+        .map(|_| text.to_string())
+}
+
 /// One row of the history list (S12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryRow {
@@ -1333,6 +1343,23 @@ mod tests {
         let view = history_view(true, &[item(1, true), item(2, false)], |_| true, false);
         assert_eq!(view.rows[0].edited, "editado");
         assert_eq!(view.rows[1].edited, "");
+    }
+
+    #[test]
+    fn the_modal_saves_only_a_changed_text_of_an_existing_entry() {
+        // Rediseño S9 (review R3-001): Copiar, Cerrar, a tab change and a new
+        // recording all save through this decision.
+        let items = vec![HistoryItem {
+            id: 4,
+            created_at: "2026-12-13T21:15:00-03:00".into(),
+            duration: Duration::from_secs(5),
+            audio_path: "/tmp/a.wav".into(),
+            text: "original".into(),
+            edited: false,
+        }];
+        assert_eq!(modal_text_to_save(&items, 4, "original"), None);
+        assert_eq!(modal_text_to_save(&items, 4, "corregido").as_deref(), Some("corregido"));
+        assert_eq!(modal_text_to_save(&items, 5, "corregido"), None, "entrada borrada");
     }
 
     #[test]
