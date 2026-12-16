@@ -15,8 +15,8 @@ use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable,
     FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Rgba, Task, Window, WindowBounds, WindowHandle, WindowOptions, div, img,
-    linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size, svg,
+    Pixels, Rgba, Task, Window, WindowBounds, WindowHandle, WindowOptions, WrappedLine, canvas, div,
+    fill, img, linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size, svg,
 };
 
 use tracing::{error, info, warn};
@@ -2294,10 +2294,23 @@ fn progress_bar(percent: u8) -> impl IntoElement {
         )
 }
 
+/// Font and metrics of the editor text (S13). The caret is measured with the
+/// same values, so the two always agree.
+const EDITOR_FONT: &str = "sans-serif";
+const EDITOR_TEXT_SIZE: f32 = 15.;
+const EDITOR_LINE_HEIGHT: f32 = 23.;
+/// Width of the drawn caret.
+const CARET_WIDTH: f32 = 2.;
+
+/// S13: the box the editor text occupies, recorded while it is laid out (no
+/// redraw is requested for it); a click is turned into a text position with it.
+type TextArea = std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>;
+
 /// Minimal multiline editor on plain gpui (gpui-component is incompatible).
 struct EditorView {
     editor: TextEditor,
     focus_handle: FocusHandle,
+    text_area: TextArea,
 }
 
 impl EditorView {
@@ -2305,6 +2318,7 @@ impl EditorView {
         Self {
             editor: TextEditor::new(),
             focus_handle: cx.focus_handle(),
+            text_area: TextArea::default(),
         }
     }
 
@@ -2342,13 +2356,108 @@ impl EditorView {
 
     fn on_mouse_down(
         &mut self,
-        _event: &MouseDownEvent,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
+        // S13: the caret goes where the click landed, so it is visible and the
+        // typed text appears right there.
+        if let Some(byte) = self.cursor_byte_at(event.position, window) {
+            self.editor.set_cursor_byte(byte);
+        }
         cx.notify();
     }
+
+    /// S13: the byte index of the character under a click, using the same font
+    /// and wrap width the text is drawn with.
+    fn cursor_byte_at(&self, position: gpui::Point<Pixels>, window: &Window) -> Option<usize> {
+        let area = self.text_area.get()?;
+        let local = position - area.origin;
+        if local.x < px(0.) || local.y < px(0.) {
+            return None;
+        }
+        let text = self.editor.text();
+        let line_starts = self.editor.line_start_bytes();
+        let mut top = px(0.);
+        for (index, line) in shaped_editor_lines(text, area.size.width, window)
+            .iter()
+            .enumerate()
+        {
+            let height = editor_line_height(line);
+            if local.y < top + height {
+                let offset = match line
+                    .closest_index_for_position(local - point(px(0.), top), px(EDITOR_LINE_HEIGHT))
+                {
+                    Ok(offset) | Err(offset) => offset,
+                };
+                return Some(line_starts.get(index).copied().unwrap_or(0) + offset);
+            }
+            top += height;
+        }
+        None
+    }
+}
+
+/// S13: the text shaped exactly as the editor draws it, so a pointer position
+/// and a caret position can be mapped back and forth.
+fn shaped_editor_lines(text: &str, width: Pixels, window: &Window) -> Vec<WrappedLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    window
+        .text_system()
+        .shape_text(
+            text.to_string().into(),
+            px(EDITOR_TEXT_SIZE),
+            &[editor_text_run(text.len())],
+            Some(width),
+            None,
+        )
+        .map(|lines| lines.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// The default run of the editor text: same family, size and line height as the
+/// element that draws it.
+fn editor_text_run(len: usize) -> gpui::TextRun {
+    gpui::TextStyle {
+        font_family: EDITOR_FONT.into(),
+        font_size: px(EDITOR_TEXT_SIZE).into(),
+        line_height: px(EDITOR_LINE_HEIGHT).into(),
+        ..gpui::TextStyle::default()
+    }
+    .to_run(len)
+}
+
+/// How tall one logical line is, counting the rows it wraps into.
+fn editor_line_height(line: &WrappedLine) -> Pixels {
+    px(EDITOR_LINE_HEIGHT) * (line.wrap_boundaries().len() + 1) as f32
+}
+
+/// S13: the caret's rectangle, in window coordinates, at `cursor_byte`.
+fn caret_bounds(
+    text: &str,
+    cursor_byte: usize,
+    origin: gpui::Point<Pixels>,
+    width: Pixels,
+    window: &Window,
+) -> Option<Bounds<Pixels>> {
+    let mut top = px(0.);
+    let mut start = 0;
+    for line in &shaped_editor_lines(text, width, window) {
+        let end = start + line.text.len();
+        if cursor_byte <= end {
+            let local = line.position_for_index(cursor_byte - start, px(EDITOR_LINE_HEIGHT))?;
+            return Some(Bounds {
+                origin: origin + point(local.x, top + local.y),
+                size: size(px(CARET_WIDTH), px(EDITOR_LINE_HEIGHT)),
+            });
+        }
+        start = end + 1;
+        top += editor_line_height(line);
+    }
+    None
 }
 
 impl Focusable for EditorView {
@@ -2360,38 +2469,61 @@ impl Focusable for EditorView {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let (cursor_line, cursor_column) = self.editor.line_column();
-        let mut lines_column = div()
-            .flex()
-            .flex_col()
-            .text_size(px(15.))
-            .line_height(px(23.));
-        let text = self.editor.text();
-        let lines: Vec<&str> = text.split('\n').collect();
+        let text = self.editor.text().to_string();
+        let cursor_byte = self.editor.cursor_byte();
+        let area = self.text_area.clone();
+        // S13: the whole text is ONE wrapped element again. Splitting the caret
+        // line into a flex row stopped it wrapping and pushed everything past
+        // the card's edge.
+        let mut content = div()
+            .relative()
+            .w_full()
+            .font_family(EDITOR_FONT)
+            .text_size(px(EDITOR_TEXT_SIZE))
+            .line_height(px(EDITOR_LINE_HEIGHT))
+            .child(
+                // Records the text's box for clicks; its height is zero, so it
+                // never moves the text.
+                canvas(
+                    move |bounds, _window, _cx| area.set(Some(bounds)),
+                    |_bounds, (), _window, _cx| {},
+                )
+                .w_full()
+                .h(px(0.)),
+            );
         if text.is_empty() {
-            lines_column = lines_column.child(
+            content = content.child(
                 div()
                     .text_color(rgb(0x8a8a8a))
                     .child("Escribí o pegá la transcripción…"),
             );
+        } else {
+            content = content.child(text.clone());
         }
-        for (index, content) in lines.iter().enumerate() {
-            if focused && index == cursor_line {
-                let chars: Vec<char> = content.chars().collect();
-                let split = cursor_column.min(chars.len());
-                let before: String = chars[..split].iter().collect();
-                let after: String = chars[split..].iter().collect();
-                lines_column = lines_column.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .child(div().child(before))
-                        .child(div().w(px(2.)).h(px(18.)).bg(palette::accent()))
-                        .child(div().child(after)),
-                );
-            } else {
-                lines_column = lines_column.child(div().child((*content).to_string()));
-            }
+        if focused && !text.is_empty() {
+            let caret_text = text;
+            content = content.child(
+                canvas(
+                    move |bounds, window, _cx| {
+                        caret_bounds(
+                            &caret_text,
+                            cursor_byte,
+                            bounds.origin,
+                            bounds.size.width,
+                            window,
+                        )
+                    },
+                    |_bounds, caret: Option<Bounds<Pixels>>, window, _cx| {
+                        if let Some(caret) = caret {
+                            window.paint_quad(fill(caret, palette::accent()));
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
         }
         div()
             .id("transcript-editor-content")
@@ -2399,7 +2531,7 @@ impl Render for EditorView {
             .cursor(gpui::CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .child(lines_column)
+            .child(content)
     }
 }
 

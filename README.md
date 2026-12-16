@@ -127,7 +127,9 @@ compilaciones con `cuda` y «Copia automática» si está activada):
   cubre la voz, de -50 dB a -6 dB, así que hablar bajo y alto se distingue. La grabación nunca se corta por silencio.
 - **Transcribiendo**: barra de progreso con porcentaje; la ventana sigue respondiendo.
 - **Listo ✓**: aparece debajo la tarjeta **Transcripción** con **Copiar**. Es un editor multilínea
-  para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); lo editado
+  para corregir el texto (teclas, Enter, Retroceso/Supr, flechas, Inicio/Fin y Ctrl+V); un clic
+  dentro del texto coloca el cursor ahí y lo que se escribe aparece en el acto, y el texto se
+  ajusta al ancho de la tarjeta (y del modal de **Ver**) tanto con foco como sin él. Lo editado
   es lo que copia el botón y queda guardado en el historial.
 - **Copiar** deja el texto en el portapapeles (funciona en Wayland con `wayland-data-control`) y el
   botón cambia su texto por un check que aparece con una animación corta y vuelve a **Copiar** a
