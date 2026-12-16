@@ -16,7 +16,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable,
     FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
     Pixels, Rgba, Task, Window, WindowBounds, WindowHandle, WindowOptions, div, img,
-    linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size,
+    linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size, svg,
 };
 
 use tracing::{error, info, warn};
@@ -321,6 +321,9 @@ struct DictationView {
     delete_modal: Option<HistoryDeleteRange>,
     /// S11: the settings row whose dropdown list is open, if any.
     open_dropdown: Option<usize>,
+    /// S12: the window button under the cursor, so its SVG shape can take the
+    /// hover colour (an SVG does not inherit the button's text colour).
+    hovered_control: Option<TitleBarButton>,
     /// S2/S3: the top-bar indicator, kept in step with the dictation state.
     tray: Option<TrayHandle>,
     /// Rediseño S3: images decoded once and reused on every frame.
@@ -365,6 +368,7 @@ impl DictationView {
             copied_entry: None,
             delete_modal: None,
             open_dropdown: None,
+            hovered_control: None,
             tray: channels.tray,
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
             logo_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO_SVG.to_vec())),
@@ -1152,13 +1156,13 @@ impl TitleBarButton {
         }
     }
 
-    /// Text glyph: the UI draws no icons. «Restaurar» shows while maximized.
-    fn glyph(self, maximized: bool) -> &'static str {
+    /// S12: the shape drawn inside the button («Restaurar» while maximized).
+    fn icon(self, maximized: bool) -> TitleBarIcon {
         match self {
-            Self::Minimize => "—",
-            Self::Maximize if maximized => "❐",
-            Self::Maximize => "▢",
-            Self::Close => "✕",
+            Self::Minimize => TitleBarIcon::Minimize,
+            Self::Maximize if maximized => TitleBarIcon::Restore,
+            Self::Maximize => TitleBarIcon::Maximize,
+            Self::Close => TitleBarIcon::Close,
         }
     }
 
@@ -1167,6 +1171,141 @@ impl TitleBarButton {
         match self {
             Self::Close => (rgb(0xc42b1c), rgb(0xffffff)),
             _ => (rgb(0x33363b), rgb(0xe6e6e6)),
+        }
+    }
+}
+
+/// S12: the icons of the window controls, drawn as shapes instead of font
+/// glyphs so the minimize line can sit low and the three look the same size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleBarIcon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+impl TitleBarIcon {
+    /// Every icon, so tests can keep the set consistent (S12).
+    #[cfg(test)]
+    const ALL: [Self; 4] = [Self::Minimize, Self::Maximize, Self::Restore, Self::Close];
+    /// The square box every icon is drawn in.
+    const BOX: f32 = 16.;
+    /// Width and height the icons cover inside the box: the close X reads as
+    /// big as the maximize square (S12).
+    const EXTENT: f32 = 10.;
+    /// Stroke width of the shapes, the same on every icon.
+    const STROKE: f32 = 1.4;
+
+    /// The pieces of the icon inside the shared box. Minimize is a low line,
+    /// like the title bar of the other Wayland programs (S12).
+    fn shapes(self) -> Vec<IconShape> {
+        let left = (Self::BOX - Self::EXTENT) / 2.;
+        let top = left;
+        let right = left + Self::EXTENT;
+        let bottom = top + Self::EXTENT;
+        // Adwaita keeps the minimize line near the bottom of the icon box.
+        let low = Self::BOX - 4.;
+        match self {
+            Self::Minimize => vec![IconShape::Line {
+                from: (left, low),
+                to: (right, low),
+            }],
+            Self::Maximize => vec![IconShape::Square {
+                origin: (left, top),
+                side: Self::EXTENT,
+            }],
+            // S12: the front square plus the two edges of the window behind it.
+            Self::Restore => vec![
+                IconShape::Square {
+                    origin: (left, top + 2.),
+                    side: Self::EXTENT - 2.,
+                },
+                IconShape::Line {
+                    from: (left + 2., top),
+                    to: (right, top),
+                },
+                IconShape::Line {
+                    from: (right, top),
+                    to: (right, bottom - 2.),
+                },
+            ],
+            Self::Close => vec![
+                IconShape::Line {
+                    from: (left, top),
+                    to: (right, bottom),
+                },
+                IconShape::Line {
+                    from: (right, top),
+                    to: (left, bottom),
+                },
+            ],
+        }
+    }
+
+    /// (left, top, right, bottom) of everything the icon draws.
+    #[cfg(test)]
+    fn bounds(self) -> (f32, f32, f32, f32) {
+        self.shapes().into_iter().map(IconShape::bounds).fold(
+            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+            |(left, top, right, bottom), (x1, y1, x2, y2)| {
+                (left.min(x1), top.min(y1), right.max(x2), bottom.max(y2))
+            },
+        )
+    }
+
+    /// The SVG the window paints with the button's colour (S12).
+    fn svg(self) -> String {
+        let stroke = Self::STROKE;
+        let mut shapes = String::new();
+        for shape in self.shapes() {
+            match shape {
+                IconShape::Line {
+                    from: (x1, y1),
+                    to: (x2, y2),
+                } => shapes.push_str(&format!(
+                    "<path d=\"M{x1:.1} {y1:.1}L{x2:.1} {y2:.1}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"{stroke}\"/>"
+                )),
+                IconShape::Square {
+                    origin: (x, y),
+                    side,
+                } => shapes.push_str(&format!(
+                    "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{side:.1}\" height=\"{side:.1}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"{stroke}\"/>"
+                )),
+            }
+        }
+        let box_ = Self::BOX;
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {box_} {box_}\" width=\"{box_}\" height=\"{box_}\">{shapes}</svg>"
+        )
+    }
+}
+
+/// S12: one piece of a window icon, in the shared box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum IconShape {
+    /// A straight segment.
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+    },
+    /// A square outline.
+    Square { origin: (f32, f32), side: f32 },
+}
+
+impl IconShape {
+    /// (left, top, right, bottom) this piece covers.
+    #[cfg(test)]
+    fn bounds(self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Line {
+                from: (x1, y1),
+                to: (x2, y2),
+            } => (x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)),
+            Self::Square {
+                origin: (x, y),
+                side,
+            } => (x, y, x + side, y + side),
         }
     }
 }
@@ -1305,6 +1444,8 @@ impl DictationView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (hover_background, hover_text) = button.hover_colors();
+        let hovered = self.hovered_control == Some(button);
+        let icon = button.icon(maximized).svg();
         let element = div()
             .id(button.id())
             .flex_none()
@@ -1313,11 +1454,28 @@ impl DictationView {
             .items_center()
             .justify_center()
             .rounded_md()
-            .text_color(palette::muted())
             .cursor_pointer()
-            .hover(move |style| style.bg(hover_background).text_color(hover_text))
+            .hover(move |style| style.bg(hover_background))
+            .on_hover(cx.listener(move |this, is_hovered: &bool, _window, cx| {
+                let next = if *is_hovered {
+                    Some(button)
+                } else if this.hovered_control == Some(button) {
+                    None
+                } else {
+                    this.hovered_control
+                };
+                if this.hovered_control != next {
+                    this.hovered_control = next;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button.glyph(maximized));
+            .child(
+                svg()
+                    .data(icon.as_bytes())
+                    .size(px(TitleBarIcon::BOX))
+                    .text_color(if hovered { hover_text } else { palette::muted() }),
+            );
         match button {
             TitleBarButton::Minimize => {
                 element.on_mouse_up(MouseButton::Left, |_, window, _| window.minimize_window())
@@ -2283,15 +2441,85 @@ mod tests {
     }
 
     #[test]
-    fn the_maximize_button_shows_a_restore_glyph_when_the_window_is_maximized() {
-        // S8: «restore» reads as a second, offset square next to the single one.
-        assert_eq!(TitleBarButton::Maximize.glyph(false), "▢");
-        assert_eq!(TitleBarButton::Maximize.glyph(true), "❐");
-        // The other two keep their glyph in both states.
-        assert_eq!(TitleBarButton::Minimize.glyph(false), "—");
-        assert_eq!(TitleBarButton::Minimize.glyph(true), "—");
-        assert_eq!(TitleBarButton::Close.glyph(false), "✕");
-        assert_eq!(TitleBarButton::Close.glyph(true), "✕");
+    fn the_maximize_button_shows_a_restore_icon_when_the_window_is_maximized() {
+        // S12: «restaurar» dibuja un segundo cuadro detrás del primero.
+        assert_eq!(TitleBarButton::Maximize.icon(false), TitleBarIcon::Maximize);
+        assert_eq!(TitleBarButton::Maximize.icon(true), TitleBarIcon::Restore);
+        // The other two keep their icon in both states.
+        assert_eq!(TitleBarButton::Minimize.icon(false), TitleBarIcon::Minimize);
+        assert_eq!(TitleBarButton::Minimize.icon(true), TitleBarIcon::Minimize);
+        assert_eq!(TitleBarButton::Close.icon(false), TitleBarIcon::Close);
+        assert_eq!(TitleBarButton::Close.icon(true), TitleBarIcon::Close);
+    }
+
+    #[test]
+    fn the_window_icons_are_shapes_in_one_svg_box() {
+        // S12: ya no son glifos de fuente; los tres se dibujan como formas
+        // dentro de la misma caja.
+        for icon in TitleBarIcon::ALL {
+            let svg = icon.svg();
+            assert!(svg.starts_with("<svg"), "{icon:?}: {svg}");
+            assert!(
+                svg.contains(&format!(
+                    "viewBox=\"0 0 {} {}\"",
+                    TitleBarIcon::BOX,
+                    TitleBarIcon::BOX
+                )),
+                "{icon:?}: {svg}"
+            );
+            assert!(!svg.contains("<text"), "{icon:?}: un glifo de fuente no es una forma");
+        }
+        let svgs: Vec<String> = TitleBarIcon::ALL.iter().map(|icon| icon.svg()).collect();
+        for (index, svg) in svgs.iter().enumerate() {
+            assert!(
+                !svgs[..index].contains(svg),
+                "cada icono se dibuja distinto"
+            );
+        }
+    }
+
+    #[test]
+    fn the_close_x_is_as_big_as_the_maximize_square_and_minimize_sits_low() {
+        // S12: la X de cerrar mide lo mismo que el cuadro de maximizar, y la
+        // línea de minimizar va hacia abajo como en las demás apps de Wayland.
+        let size = |icon: TitleBarIcon| {
+            let (left, top, right, bottom) = icon.bounds();
+            (right - left, bottom - top)
+        };
+        assert_eq!(
+            size(TitleBarIcon::Maximize),
+            (TitleBarIcon::EXTENT, TitleBarIcon::EXTENT)
+        );
+        assert_eq!(
+            size(TitleBarIcon::Close),
+            size(TitleBarIcon::Maximize),
+            "la X mide como el cuadro de maximizar"
+        );
+        assert_eq!(
+            size(TitleBarIcon::Restore),
+            size(TitleBarIcon::Maximize),
+            "restaurar mide como el cuadro de maximizar"
+        );
+        assert_eq!(
+            size(TitleBarIcon::Minimize).0,
+            TitleBarIcon::EXTENT,
+            "la línea de minimizar tiene el ancho de los demás"
+        );
+        let (_, _, _, minimize_bottom) = TitleBarIcon::Minimize.bounds();
+        assert!(
+            minimize_bottom > TitleBarIcon::BOX / 2.0,
+            "la línea de minimizar va hacia abajo, no centrada"
+        );
+        for icon in TitleBarIcon::ALL {
+            let (left, top, right, bottom) = icon.bounds();
+            assert!(
+                left >= 0.0
+                    && top >= 0.0
+                    && right <= TitleBarIcon::BOX
+                    && bottom <= TitleBarIcon::BOX,
+                "{icon:?} no se sale de la caja"
+            );
+        }
     }
 
     #[test]

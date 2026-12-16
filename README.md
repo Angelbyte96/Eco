@@ -213,8 +213,11 @@ central** no hace nada. El atajo (`eco toggle-dictado`) graba y detiene sin abri
 - Al arrancar solo se ve el icono: la ventana no se abre hasta que la pedís desde el menú.
 - No tiene barra de título del sistema (GNOME en Wayland no la dibuja): Eco dibuja su propia
   **barra superior interna**, del ancho de la ventana y pegada al borde de arriba, con el logo y «Eco
-  dictado local» a la izquierda, las pestañas en el centro y tres botones a la derecha: **minimizar** (—), **maximizar/restaurar**
-  (▢ / ❐) y **cerrar** (✕, que se pone rojo al pasar el mouse).
+  dictado local» a la izquierda, las pestañas en el centro y tres botones a la derecha: **minimizar**
+  (una línea baja, como en las demás ventanas de Wayland), **maximizar/restaurar** (un cuadrado, o
+  dos cuadros si la ventana ya está maximizada) y **cerrar** (una X del mismo tamaño que el cuadrado,
+  que se pone roja al pasar el mouse). Los tres iconos son formas dibujadas, no glifos de fuente, así
+  que no dependen de la tipografía del sistema.
 - Se arrastra desde cualquier punto de esa barra fuera de las pestañas y los tres botones, y con el
   botón derecho sobre ella se abre el menú de ventana del escritorio.
 - Al cerrarla con la **✕** (o Alt+F4) solo se oculta. Eco sigue vivo en la barra, el atajo sigue funcionando y
