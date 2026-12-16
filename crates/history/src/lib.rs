@@ -72,11 +72,6 @@ fn make_private(_path: &Path) -> std::io::Result<()> {
 /// Failures opening or using the history database.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
-    #[error("no se pudieron restringir los permisos del historial en {path}: {source}")]
-    Permissions {
-        path: PathBuf,
-        source: std::io::Error,
-    },
     #[error("no se pudo abrir el historial en {path}: {source}")]
     Open {
         path: PathBuf,
@@ -102,11 +97,19 @@ impl History {
     /// is created that way and an existing one with wider permissions is
     /// tightened before SQLite opens it, so the dictated text is never readable
     /// by other users. SQLite gives its `-wal`/`-journal` files the same mode.
+    /// If the permissions cannot be changed, a warning is logged and the
+    /// history opens anyway.
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
-        make_private(path).map_err(|source| HistoryError::Permissions {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        // Review R4-002: a file system that refuses chmod must not make a
+        // usable history unavailable, and a path SQLite cannot open keeps
+        // reporting SQLite's own error.
+        if let Err(err) = make_private(path) {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "no se pudieron restringir los permisos del historial"
+            );
+        }
         let conn = Connection::open(path).map_err(|source| HistoryError::Open {
             path: path.to_path_buf(),
             source,
@@ -325,6 +328,45 @@ mod tests {
             .map(|item| item.text)
             .collect();
         assert_eq!(texts, vec!["guardado".to_string()]);
+    }
+
+    /// Review R4-002: failing to tighten the permissions never hides the
+    /// real open error (or makes a usable history unavailable).
+    #[test]
+    fn an_unopenable_path_still_reports_the_open_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let err = History::open(dir.path()).err().expect("un directorio no es un historial");
+        assert!(matches!(err, HistoryError::Open { .. }), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_sqlite_sidecars_are_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path) = temp_db();
+        std::fs::write(&path, b"").expect("base vacía");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod base");
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut raw = path.as_os_str().to_owned();
+            raw.push(suffix);
+            let side = PathBuf::from(raw);
+            std::fs::write(&side, b"").expect("sidecar");
+            std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+            History::open(&path).expect("abrir historial");
+            if side.exists() {
+                assert_eq!(mode_of(&side) & 0o077, 0, "{suffix} quedó legible por otros");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_history_path_creates_its_target_private() {
+        let (dir, path) = temp_db();
+        let link = dir.path().join("enlace.sqlite3");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        History::open(&link).expect("abrir por enlace");
+        assert_eq!(mode_of(&path), 0o600, "el destino sigue al enlace, privado");
     }
 
     #[test]

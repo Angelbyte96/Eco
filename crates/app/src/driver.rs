@@ -2285,6 +2285,55 @@ mod tests {
         h.finish();
     }
 
+    /// R3-004: deleting the rows already resends the history; the audio
+    /// refresh must not send it a second time.
+    #[test]
+    fn deleting_audio_and_the_row_resends_the_history_once() {
+        let mut h = Harness::new("one-resend");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        let gone = h.driver.paths.recordings_dir.join("viejo.wav");
+        let id = insert_history(&history, &gone, &days_ago(40), "viejo");
+        h.driver.history = Some(history);
+
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: false,
+            deleted: 1,
+            failed: 0,
+            deleted_bytes: 3,
+            history_ids: vec![id],
+            kept_rows: 0,
+        });
+
+        let sent = h
+            .events
+            .try_iter()
+            .filter(|event| matches!(event, DriverEvent::History(_)))
+            .count();
+        assert_eq!(sent, 1, "un reenvío, no dos");
+        h.finish();
+    }
+
+    /// R3-004: nothing was deleted, so the list is not resent.
+    #[test]
+    fn a_failed_removal_sends_no_history() {
+        let mut h = Harness::new("no-resend");
+        let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
+        h.driver.history = Some(history);
+
+        h.driver.handle_cleanup_done(CleanupOutcome {
+            manual: true,
+            deleted: 0,
+            failed: 1,
+            deleted_bytes: 0,
+            history_ids: Vec::new(),
+            kept_rows: 0,
+        });
+
+        let events: Vec<DriverEvent> = h.events.try_iter().collect();
+        assert!(!events.iter().any(|event| matches!(event, DriverEvent::History(_))));
+        h.finish();
+    }
+
     #[test]
     fn saving_a_dictation_refreshes_audio_usage_even_without_cleanup() {
         let mut h = Harness::new("usage-after-save");
