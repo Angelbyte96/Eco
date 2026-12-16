@@ -3,8 +3,8 @@
 //!
 //! Redraw policy: `cx.notify()` is called only when a driver event arrives or
 //! the user acts. While recording the driver sends level/timer ticks at 10 Hz;
-//! outside recording nothing redraws on its own. The "Copiado ✓" feedback uses
-//! one timer that fires once after ~2 s and then stops (S9).
+//! outside recording nothing redraws on its own. The copy check (rediseño S8)
+//! plays one short animation and one timer clears it after ~1.5 s.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use eco_core::{DictationState, DriverCommand, DriverEvent, HistoryCleanup};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable,
+    Animation, AnimationExt, AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable,
     FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
     Pixels, Rgba, Task, Window, WindowBounds, WindowHandle, WindowOptions, div, img,
     linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size,
@@ -24,14 +24,17 @@ use tracing::{error, info, warn};
 use crate::editor::TextEditor;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
-    Action, HistoryDelete, Presentation, SettingsGroup, SettingsRow, SettingsValue, Tab, Tone,
-    UiSection, UiState, format_mmss, history_copy_label, history_view, present, settings_chips,
+    Action, HistoryDelete, METER_BARS, Presentation, SettingsGroup, SettingsRow, SettingsValue,
+    Tab, Tone,
+    UiSection, UiState, format_mmss, history_copy_confirmed, history_view, meter_bars, present, settings_chips,
     settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
 
-/// How long the button shows "Copiado ✓" (S9).
-const COPY_FEEDBACK: Duration = Duration::from_secs(2);
+/// How long the «Copiar» button shows the check (rediseño S8).
+const COPY_FEEDBACK: Duration = Duration::from_millis(1500);
+/// Length of the check's pop-in animation (rediseño S8).
+const COPY_CHECK_ANIMATION: Duration = Duration::from_millis(420);
 
 /// Height of the internal top bar and size of its three window controls (S8).
 const TITLE_BAR_HEIGHT: f32 = 52.;
@@ -122,6 +125,10 @@ const MIC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 
 /// The neon logo shown next to the name in the top bar.
 const LOGO_SVG: &[u8] = include_bytes!("../../../assets/eco.svg");
+
+/// Rediseño S8: the check that replaces «Copiar» after a copy.
+const CHECK_DARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#03201a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const CHECK_ACCENT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48"><defs><linearGradient id="g" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#39ffb0"/><stop offset="1" stop-color="#3ee8ff"/></linearGradient></defs><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="url(#g)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 /// Runs Eco's interface until the user quits (S4/S5).
 ///
@@ -293,9 +300,11 @@ struct DictationView {
     notifier: Arc<dyn Notifier>,
     /// History entry being edited in the panel; edits are saved back (S12).
     history_id: Option<i64>,
-    /// One-shot timer that clears the "Copiado ✓" feedback.
+    /// One-shot timer that clears the copy check.
     copy_feedback: Option<Task<()>>,
-    /// Rediseño S4: the history row whose «Copiar» shows «Copiado ✓».
+    /// Rediseño S8: counts copies so every copy replays the check animation.
+    copy_count: u64,
+    /// Rediseño S8: the history row whose «Copiar» shows the check.
     copied_entry: Option<i64>,
     /// S4: first click on «Todo» arms the destructive button for a second click.
     history_confirm_all: bool,
@@ -304,6 +313,10 @@ struct DictationView {
     /// Rediseño S3: images decoded once and reused on every frame.
     mic_icon: Arc<Image>,
     logo_icon: Arc<Image>,
+    /// Rediseño S8: the copy check, dark on the gradient button and in the
+    /// logo colours on the neutral ones.
+    check_dark: Arc<Image>,
+    check_accent: Arc<Image>,
     _events: Task<()>,
 }
 
@@ -332,11 +345,14 @@ impl DictationView {
             notifier: notifier(),
             history_id: None,
             copy_feedback: None,
+            copy_count: 0,
             copied_entry: None,
             history_confirm_all: false,
             tray: channels.tray,
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
             logo_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO_SVG.to_vec())),
+            check_dark: Arc::new(Image::from_bytes(ImageFormat::Svg, CHECK_DARK_SVG.to_vec())),
+            check_accent: Arc::new(Image::from_bytes(ImageFormat::Svg, CHECK_ACCENT_SVG.to_vec())),
             _events: task,
         }
     }
@@ -358,6 +374,7 @@ impl DictationView {
                 if matches!(state, DictationState::Recording) {
                     self.state.elapsed = std::time::Duration::ZERO;
                     self.state.level = 0.0;
+                    self.state.level_history.clear();
                     // Rediseño S2: a new recording brings the window back to «Dictar».
                     self.state.select_tab(Tab::Dictation);
                     self.state.history_editing = false;
@@ -388,7 +405,7 @@ impl DictationView {
             }
             DriverEvent::Recording { elapsed, level } => {
                 self.state.elapsed = elapsed;
-                self.state.level = level;
+                self.state.push_level(level);
             }
             DriverEvent::Model(status) => self.state.model = status,
             DriverEvent::Notice(message) => self.state.notice = Some(message),
@@ -547,7 +564,7 @@ impl DictationView {
             .send(DriverCommand::SaveHistoryText { id, text });
     }
 
-    /// S9: copies the edited text and shows "Copiado ✓" for ~2 s.
+    /// S9/rediseño S8: copies the edited text and shows the check for ~1.5 s.
     fn copy(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).editor.text().to_string();
         info!(
@@ -564,7 +581,7 @@ impl DictationView {
                 self.state.notice = Some(err);
             }
         }
-        // S9: repaint so "Copiado ✓" and clipboard errors are visible.
+        // S9: repaint so the check and clipboard errors are visible.
         cx.notify();
         self.save_current_edit(cx);
     }
@@ -609,9 +626,11 @@ impl DictationView {
         cx.notify();
     }
 
-    /// Starts the single 2 s timer; no continuous redraws (S9).
+    /// Starts the single feedback timer; no continuous redraws (S9). The new
+    /// `copy_count` gives the check a fresh id, so its animation plays again.
     fn show_copy_feedback(&mut self, cx: &mut Context<Self>) {
         self.state.copied = true;
+        self.copy_count += 1;
         self.copy_feedback = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPY_FEEDBACK).await;
             let _ = this.update(cx, |view, cx| {
@@ -737,6 +756,17 @@ fn button(
     small: bool,
     on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    button_with(id, label.into_any_element(), kind, small, on_click)
+}
+
+/// [`button`] with any content, such as the copy check (rediseño S8).
+fn button_with(
+    id: String,
+    content: AnyElement,
+    kind: ButtonKind,
+    small: bool,
+    on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
     let element = div()
         .id(id)
         .flex_none()
@@ -746,7 +776,7 @@ fn button(
         .border_1()
         .cursor_pointer()
         .on_mouse_up(MouseButton::Left, on_click)
-        .child(label);
+        .child(content);
     let element = if small {
         element.h(px(30.)).px(px(11.)).rounded(px(8.)).text_sm()
     } else {
@@ -771,6 +801,13 @@ fn button(
     }
 }
 
+/// Ease-out with a small overshoot, so the copy check pops in (rediseño S8).
+fn back_out(t: f32) -> f32 {
+    const C1: f32 = 1.701_58;
+    const C3: f32 = C1 + 1.;
+    1. + C3 * (t - 1.).powi(3) + C1 * (t - 1.).powi(2)
+}
+
 /// The logo gradient, green to cyan, as a background.
 fn accent_gradient() -> gpui::Background {
     linear_gradient(
@@ -789,12 +826,6 @@ fn tone_color(tone: Tone) -> Rgba {
         Tone::Ready => palette::ready(),
     }
 }
-
-/// Bar heights of the level meter: a fixed wave scaled by the input level.
-const METER_SHAPE: [f32; 28] = [
-    0.35, 0.5, 0.7, 0.55, 0.9, 0.6, 0.4, 0.75, 1.0, 0.65, 0.45, 0.8, 0.95, 0.6, 0.5, 0.85, 0.7,
-    0.4, 0.9, 1.0, 0.55, 0.7, 0.45, 0.8, 0.6, 0.5, 0.65, 0.35,
-];
 
 /// The three window controls of Eco's own top bar (S8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1047,7 +1078,9 @@ impl DictationView {
             .justify_center();
         activity = match view.progress {
             Some(percent) => activity.child(progress_bar(percent)),
-            None => activity.child(level_meter(view.level)),
+            None => activity.child(level_meter(
+                view.level.map(|_| meter_bars(&self.state.level_history)),
+            )),
         };
 
         let mut others = div().flex().flex_row().flex_wrap().justify_center().gap(px(8.));
@@ -1188,14 +1221,48 @@ impl DictationView {
         box_
     }
 
+    /// Rediseño S8: «Copiar», or only a check that pops in with a short
+    /// animation while the copy feedback lasts. The button keeps its width.
+    fn copy_button(
+        &self,
+        id: String,
+        confirmed: bool,
+        kind: ButtonKind,
+        small: bool,
+        on_click: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let content = if confirmed {
+            let icon = if kind == ButtonKind::Primary {
+                self.check_dark.clone()
+            } else {
+                self.check_accent.clone()
+            };
+            let full = if small { 16. } else { 20. };
+            img(icon)
+                .size(px(full))
+                .with_animation(
+                    format!("{id}-check-{}", self.copy_count),
+                    Animation::new(COPY_CHECK_ANIMATION).with_easing(back_out),
+                    move |check, delta| {
+                        check
+                            .size(px(full * delta.max(0.2)))
+                            .opacity(delta.clamp(0., 1.))
+                    },
+                )
+                .into_any_element()
+        } else {
+            "Copiar".into_any_element()
+        };
+        button_with(id, content, kind, small, on_click).min_w(px(if small { 72. } else { 92. }))
+    }
+
     /// Rediseño S3: the editor card, shown whenever there is text.
     fn transcript_card(&self, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
-        let copy_label = view.copy_label.clone().unwrap_or_else(|| "Copiar".to_string());
         let mut actions = div().flex().flex_row().gap(px(8.)).mt(px(12.));
         if view.has(Action::Copy) {
-            actions = actions.child(button(
+            actions = actions.child(self.copy_button(
                 "accion-Copy".to_string(),
-                copy_label,
+                view.copy_confirmed,
                 ButtonKind::Primary,
                 false,
                 cx.listener(|this, _: &MouseUpEvent, _window, cx| this.perform(Action::Copy, cx)),
@@ -1368,9 +1435,9 @@ impl DictationView {
                         this.view_history_entry(id, window, cx);
                     }),
                 ))
-                .child(button(
+                .child(self.copy_button(
                     format!("historial-copiar-{id}"),
-                    history_copy_label(self.copied_entry, self.state.copied, id).to_string(),
+                    history_copy_confirmed(self.copied_entry, self.state.copied, id),
                     ButtonKind::Neutral,
                     true,
                     cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
@@ -1577,22 +1644,22 @@ fn error_box(text: String) -> impl IntoElement {
         .child(text)
 }
 
-/// Rediseño S3: bars that rise with the microphone level while recording and
-/// rest flat and faint otherwise.
-fn level_meter(level: Option<f32>) -> impl IntoElement {
+/// Rediseño S3/S7: one bar per recent microphone reading (newest on the right)
+/// while recording; flat and faint otherwise.
+fn level_meter(bars: Option<Vec<f32>>) -> impl IntoElement {
     let mut meter = div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(3.))
         .h(px(28.))
-        .opacity(if level.is_some() { 1.0 } else { 0.35 });
-    let level = level.unwrap_or(0.0).clamp(0.0, 1.0);
-    for shape in METER_SHAPE {
+        .opacity(if bars.is_some() { 1.0 } else { 0.35 });
+    let bars = bars.unwrap_or_else(|| vec![0.0; METER_BARS]);
+    for bar in bars {
         meter = meter.child(
             div()
                 .w(px(5.))
-                .h(px(4. + 22. * level * shape))
+                .h(px(4. + 22. * bar))
                 .rounded(px(3.))
                 .bg(accent_gradient()),
         );

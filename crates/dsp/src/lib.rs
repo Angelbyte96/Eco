@@ -208,14 +208,22 @@ impl StreamResampler {
     }
 }
 
-/// Normalized signal level in `[0.0, 1.0]`, mapping peak dBFS from -60 dB to 0 dB.
+/// Quietest peak the level meter shows, in dBFS (below it reads as silence).
+const LEVEL_FLOOR_DB: f32 = -50.0;
+/// Peak that fills the level meter, in dBFS.
+const LEVEL_CEILING_DB: f32 = -6.0;
+
+/// Normalized signal level in `[0.0, 1.0]`, mapping peak dBFS from -50 dB to -6 dB.
+///
+/// The range covers speech (about -40 dB quiet to -10 dB loud), so soft and loud
+/// talking read clearly apart (rediseño S7).
 pub fn level(samples: &[f32]) -> f32 {
     let peak = samples.iter().fold(0.0_f32, |acc, s| acc.max(s.abs()));
     if peak <= 0.0 {
         return 0.0;
     }
     let db = 20.0 * peak.log10();
-    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+    ((db - LEVEL_FLOOR_DB) / (LEVEL_CEILING_DB - LEVEL_FLOOR_DB)).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -322,6 +330,18 @@ mod tests {
         assert_eq!(level(&[0.0; 64]), 0.0);
         assert_eq!(level(&[1.0, -1.0]), 1.0);
         let mid = level(&[0.031_622_8]); // -30 dBFS
-        assert!((mid - 0.5).abs() < 0.01, "mid = {mid}");
+        assert!((mid - 20.0 / 44.0).abs() < 0.01, "mid = {mid}");
+    }
+
+    #[test]
+    fn level_spreads_quiet_and_loud_speech_apart() {
+        // Rediseño S7: speech peaks (about -40 dB quiet to -10 dB loud) must give
+        // clearly different readings; the floor is -50 dB and -6 dB is full.
+        assert_eq!(level(&[0.003]), 0.0, "below -50 dBFS reads as silence");
+        assert_eq!(level(&[0.6]), 1.0, "above -6 dBFS fills the meter");
+        let quiet = level(&[0.01]); // -40 dBFS
+        let loud = level(&[0.316_228]); // -10 dBFS
+        assert!((quiet - 10.0 / 44.0).abs() < 0.01, "quiet = {quiet}");
+        assert!((loud - 40.0 / 44.0).abs() < 0.01, "loud = {loud}");
     }
 }
