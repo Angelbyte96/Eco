@@ -541,6 +541,19 @@ pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
     chips
 }
 
+/// S14: the list left open after a press, `on_field` telling whether the press
+/// landed on the dropdown's own field of row `row`.
+///
+/// A press on the field always toggles: the second click closes the list it
+/// opened. Any other press closes it, whichever event the window turns it into.
+pub fn dropdown_after_press(open: Option<usize>, row: usize, on_field: bool) -> Option<usize> {
+    if on_field {
+        (open != Some(row)).then_some(row)
+    } else {
+        None
+    }
+}
+
 /// Rediseño S8: the «Copiar» button of history row `id` shows the check only
 /// when that row was copied last, and only while the feedback lasts.
 pub fn history_copy_confirmed(copied_entry: Option<i64>, copied: bool, id: i64) -> bool {
@@ -1615,6 +1628,26 @@ mod tests {
             .expect("fila del micrófono");
         assert_eq!(microphone.value, "Predeterminado del sistema");
         assert!(microphone.choices[0].selected);
+    }
+
+    #[test]
+    fn a_press_on_the_microphone_field_toggles_the_list() {
+        // S14: el segundo clic sobre el campo cierra la lista que abrió el primero.
+        let row = 1;
+        assert_eq!(dropdown_after_press(None, row, true), Some(row));
+        let open = dropdown_after_press(None, row, true);
+        assert_eq!(dropdown_after_press(open, row, true), None);
+        // Otra pulsación sobre el campo vuelve a abrirla.
+        assert_eq!(dropdown_after_press(Some(row), row, true), None);
+    }
+
+    #[test]
+    fn a_press_outside_the_field_closes_the_list_and_opens_nothing() {
+        // S14: el clic fuera sigue cerrando la lista, y con la lista cerrada no
+        // abre nada (el fallo era que ese clic la cerraba y el clic del campo la
+        // volvía a abrir).
+        assert_eq!(dropdown_after_press(Some(1), 1, false), None);
+        assert_eq!(dropdown_after_press(None, 1, false), None);
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
     Action, DeleteModalClick, HistoryDeleteRange, METER_BARS, Presentation, SettingsControl,
     SettingsGroup, SettingsRow, SettingsValue, Tab, Tone, UiSection, UiState, delete_modal_click,
-    delete_modal_view,
+    delete_modal_view, dropdown_after_press,
     format_history_date, format_mmss, history_copy_confirmed, history_view, meter_bars,
     modal_text_to_save, present, settings_chips, settings_view,
 };
@@ -321,6 +321,9 @@ struct DictationView {
     delete_modal: Option<HistoryDeleteRange>,
     /// S11: the settings row whose dropdown list is open, if any.
     open_dropdown: Option<usize>,
+    /// S14: the box of the dropdown field, recorded while it is laid out, so a
+    /// press on it is never mistaken for a press outside the open list.
+    dropdown_field_area: TextArea,
     /// S12: the window button under the cursor, so its SVG shape can take the
     /// hover colour (an SVG does not inherit the button's text colour).
     hovered_control: Option<TitleBarButton>,
@@ -368,6 +371,7 @@ impl DictationView {
             copied_entry: None,
             delete_modal: None,
             open_dropdown: None,
+            dropdown_field_area: TextArea::default(),
             hovered_control: None,
             tray: channels.tray,
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
@@ -2003,8 +2007,13 @@ impl DictationView {
             .flex_col()
             .py(px(11.))
             .child(head)
-            // S11: a press anywhere outside the open dropdown closes it.
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+            // S11: a press anywhere outside the open dropdown closes it (S14:
+            // except on its own field, which toggles the list itself; otherwise
+            // the close ran first and the field's click opened it again).
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                if this.press_on_dropdown_field(event.position) {
+                    return;
+                }
                 if this.open_dropdown.take().is_some() {
                     cx.notify();
                 }
@@ -2126,8 +2135,10 @@ impl DictationView {
         open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let area = self.dropdown_field_area.clone();
         div()
             .id(format!("ajuste-{row_index}-desplegable"))
+            .relative()
             .flex_none()
             .flex()
             .flex_row()
@@ -2150,9 +2161,11 @@ impl DictationView {
             .text_color(palette::text())
             .cursor_pointer()
             .hover(|style| style.border_color(palette::line_strong()))
-            .on_mouse_up(
+            // S14: the press on the field decides by itself, so the list can
+            // never be closed by the outside handler and reopened by this one.
+            .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                     this.toggle_dropdown(row_index, cx);
                 }),
             )
@@ -2162,6 +2175,18 @@ impl DictationView {
                     .text_xs()
                     .text_color(palette::muted())
                     .child(if open { "▴" } else { "▾" }),
+            )
+            .child(
+                // Records the field's box for the outside-press check; it draws
+                // nothing and takes no room.
+                canvas(
+                    move |bounds, _window, _cx| area.set(Some(bounds)),
+                    |_bounds, (), _window, _cx| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .into_any_element()
     }
@@ -2229,10 +2254,21 @@ impl DictationView {
         list.into_any_element()
     }
 
-    /// S11: opens the list of the row, or closes it when it was already open.
+    /// S11/S14: a press on the field opens the list of the row, or closes it
+    /// when it was already open.
     fn toggle_dropdown(&mut self, row_index: usize, cx: &mut Context<Self>) {
-        self.open_dropdown = (self.open_dropdown != Some(row_index)).then_some(row_index);
-        cx.notify();
+        let next = dropdown_after_press(self.open_dropdown, row_index, true);
+        if self.open_dropdown != next {
+            self.open_dropdown = next;
+            cx.notify();
+        }
+    }
+
+    /// S14: whether a press landed on the dropdown field itself.
+    fn press_on_dropdown_field(&self, position: gpui::Point<Pixels>) -> bool {
+        self.dropdown_field_area
+            .get()
+            .is_some_and(|area| area.contains(&position))
     }
 
     /// S11: choosing an option applies it and closes the list.
