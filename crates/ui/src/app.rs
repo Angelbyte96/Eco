@@ -1187,9 +1187,15 @@ impl DictationView {
             ),
             // S5: closing only drops the window; Eco stays in the top bar and
             // `Shell::present` reopens it from a menu section or a double click.
-            TitleBarButton::Close => {
-                element.on_mouse_up(MouseButton::Left, |_, window, _| window.remove_window())
-            }
+            TitleBarButton::Close => element.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    // Rediseño S9 (review R4-001): closing the window keeps the
+                    // edit of an open «Ver» modal.
+                    this.close_history_modal(cx);
+                    window.remove_window();
+                }),
+            ),
         }
     }
 

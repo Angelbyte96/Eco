@@ -420,10 +420,17 @@ mod tests {
             .expect("versión 1");
             conn.execute_batch(MIGRATIONS[0]).expect("tabla v1");
         }
+        // The barrier releases every thread at once (review R3-001), so the
+        // opens really overlap instead of running one after another.
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 let path = path.clone();
-                std::thread::spawn(move || History::open(&path).map(|_| ()).map_err(|err| err.to_string()))
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    History::open(&path).map(|_| ()).map_err(|err| err.to_string())
+                })
             })
             .collect();
         for handle in handles {
