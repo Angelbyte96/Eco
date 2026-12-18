@@ -65,12 +65,13 @@ gpui 0.3.0 usa APIs de la biblioteca estándar que todavía no están en 1.99, p
 ```bash
 cargo build
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 Estos mismos tres chequeos (formato, clippy y tests) corren en GitHub Actions en cada PR y en cada push a
-`main`, sobre Ubuntu 24.04 (`.github/workflows/ci.yml`). Los tests que necesitan un micrófono real o los
+`main`, sobre Ubuntu 24.04 (`.github/workflows/ci.yml`). `--locked` hace fallar el build si `Cargo.lock` no
+está al día, igual que en CI. Los tests que necesitan un micrófono real o los
 modelos de Whisper descargados están marcados con `#[ignore]` y no corren ahí. La feature `cuda` tampoco se
 prueba en CI: los runners no tienen GPU.
 
