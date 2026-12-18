@@ -67,11 +67,18 @@ fn device(slot: &Slot) -> flume::Sender<SourceEvent> {
 fn read_wav(path: &Path) -> (hound::WavSpec, Vec<i16>) {
     let mut reader = hound::WavReader::open(path).expect("open wav");
     let spec = reader.spec();
-    let samples = reader.samples::<i16>().map(|s| s.expect("sample")).collect();
+    let samples = reader
+        .samples::<i16>()
+        .map(|s| s.expect("sample"))
+        .collect();
     (spec, samples)
 }
 
-fn record(path: &Path, format: StreamFormat, script: Vec<SourceEvent>) -> eco_capture::RecordingSummary {
+fn record(
+    path: &Path,
+    format: StreamFormat,
+    script: Vec<SourceEvent>,
+) -> eco_capture::RecordingSummary {
     let (source, _slot) = ProbeSource::new(format, script);
     let (tx, _rx) = flume::unbounded();
     let recorder = Recorder::start(Box::new(source), path, tx).expect("start");
@@ -87,7 +94,11 @@ const STEREO_48K: StreamFormat = StreamFormat {
 fn s3_header_is_mono_16k_16bit_int_and_the_duration_survives() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("dos-segundos.wav");
-    let summary = record(&path, STEREO_48K, vec![SourceEvent::Samples(vec![0.25; 48_000 * 2 * 2])]);
+    let summary = record(
+        &path,
+        STEREO_48K,
+        vec![SourceEvent::Samples(vec![0.25; 48_000 * 2 * 2])],
+    );
     let (spec, samples) = read_wav(&path);
     assert_eq!(spec.sample_format, hound::SampleFormat::Int);
     assert_eq!(spec.channels, 1, "mono");
@@ -95,7 +106,11 @@ fn s3_header_is_mono_16k_16bit_int_and_the_duration_survives() {
     assert_eq!(spec.bits_per_sample, 16, "16 bits");
     assert_eq!(summary.frames, 32_000);
     assert_eq!(summary.duration, Duration::from_secs(2));
-    assert_eq!(samples.len() as u64, summary.frames, "file and summary agree");
+    assert_eq!(
+        samples.len() as u64,
+        summary.frames,
+        "file and summary agree"
+    );
     let bytes = std::fs::metadata(&path).expect("metadata").len();
     assert_eq!(bytes, 44 + 2 * 32_000, "2 bytes per 16-bit sample");
     // ~115 MB per hour, not ~1.4 GB.
@@ -137,7 +152,10 @@ fn s3_a_live_format_change_keeps_one_file_and_both_segments() {
     let path = dir.path().join("cambio.wav");
     let script = vec![
         SourceEvent::Samples(vec![0.1; 48_000 * 2]),
-        SourceEvent::FormatChanged(StreamFormat { sample_rate: 44_100, channels: 1 }),
+        SourceEvent::FormatChanged(StreamFormat {
+            sample_rate: 44_100,
+            channels: 1,
+        }),
         SourceEvent::Samples(vec![0.3; 44_100]),
     ];
     let summary = record(&path, STEREO_48K, script);
@@ -154,8 +172,14 @@ fn s3_a_live_format_change_keeps_one_file_and_both_segments() {
         let sum: f64 = samples[from..to].iter().map(|s| f64::from(*s)).sum();
         (sum / (to - from) as f64 / 32_767.0).abs()
     };
-    assert!((mean(1_000, 15_000) - 0.1).abs() < 0.01, "before the change");
-    assert!((mean(17_000, 31_000) - 0.3).abs() < 0.01, "after the change");
+    assert!(
+        (mean(1_000, 15_000) - 0.1).abs() < 0.01,
+        "before the change"
+    );
+    assert!(
+        (mean(17_000, 31_000) - 0.3).abs() < 0.01,
+        "after the change"
+    );
 }
 
 #[test]
@@ -165,8 +189,13 @@ fn s3_a_reconnection_keeps_one_file() {
     let script = vec![
         SourceEvent::Samples(vec![0.1; 48_000 * 2]),
         SourceEvent::Lost("desconectado".into()),
-        SourceEvent::FormatChanged(StreamFormat { sample_rate: 44_100, channels: 1 }),
-        SourceEvent::Recovered { device: "USB".into() },
+        SourceEvent::FormatChanged(StreamFormat {
+            sample_rate: 44_100,
+            channels: 1,
+        }),
+        SourceEvent::Recovered {
+            device: "USB".into(),
+        },
         SourceEvent::Samples(vec![0.2; 44_100]),
     ];
     let summary = record(&path, STEREO_48K, script);
@@ -206,8 +235,18 @@ fn s3_loud_input_is_clamped_instead_of_wrapping() {
     let path = dir.path().join("picos.wav");
     let summary = record(
         &path,
-        StreamFormat { sample_rate: 16_000, channels: 1 },
-        vec![SourceEvent::Samples(vec![2.0, -2.0, 1.0, -1.0, f32::NAN, 0.0])],
+        StreamFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        },
+        vec![SourceEvent::Samples(vec![
+            2.0,
+            -2.0,
+            1.0,
+            -1.0,
+            f32::NAN,
+            0.0,
+        ])],
     );
     let (_, samples) = read_wav(&path);
     assert_eq!(summary.error, None);
@@ -224,7 +263,9 @@ fn s3_the_header_is_refreshed_while_recording_so_a_crash_leaves_a_playable_file(
     let recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
     let events = device(&slot);
     for _ in 0..3 {
-        events.send(SourceEvent::Samples(vec![0.2; 48_000 * 2])).expect("push");
+        events
+            .send(SourceEvent::Samples(vec![0.2; 48_000 * 2]))
+            .expect("push");
     }
     let mut waited = 0;
     while recorder.audio_duration() < Duration::from_secs(2) && waited < 2_000 {
@@ -256,7 +297,9 @@ fn s3_the_level_meter_still_follows_the_device_signal() {
     let (source, slot) = ProbeSource::live(STEREO_48K);
     let (tx, _rx) = flume::unbounded();
     let recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
-    device(&slot).send(SourceEvent::Samples(vec![1.0; 48_000 * 2])).expect("push");
+    device(&slot)
+        .send(SourceEvent::Samples(vec![1.0; 48_000 * 2]))
+        .expect("push");
     let mut waited = 0;
     while recorder.level() < 1.0 && waited < 2_000 {
         std::thread::sleep(Duration::from_millis(10));
@@ -273,7 +316,10 @@ fn s3_a_16k_mono_device_is_written_unchanged() {
     let input: Vec<f32> = (0..1_000).map(|i| (i as f32 / 1_000.0) - 0.5).collect();
     let summary = record(
         &path,
-        StreamFormat { sample_rate: 16_000, channels: 1 },
+        StreamFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        },
         vec![SourceEvent::Samples(input.clone())],
     );
     let (_, samples) = read_wav(&path);
@@ -289,7 +335,11 @@ fn s3_a_16k_mono_device_is_written_unchanged() {
 fn s3_the_recording_path_is_created_on_demand() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path: PathBuf = dir.path().join("sub").join("nuevo.wav");
-    let summary = record(&path, STEREO_48K, vec![SourceEvent::Samples(vec![0.0; 48_000 * 2])]);
+    let summary = record(
+        &path,
+        STEREO_48K,
+        vec![SourceEvent::Samples(vec![0.0; 48_000 * 2])],
+    );
     assert!(path.exists());
     assert_eq!(summary.frames, 16_000);
 }

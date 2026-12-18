@@ -55,7 +55,11 @@ impl Default for FilterConfig {
 
 /// Converts segments in centiseconds (whisper.cpp's unit) to sample spans,
 /// clamped to `total_samples` and with empty spans dropped.
-pub fn spans_from_centiseconds(segments: &[(f32, f32)], sample_rate: u32, total_samples: usize) -> Vec<SpeechSpan> {
+pub fn spans_from_centiseconds(
+    segments: &[(f32, f32)],
+    sample_rate: u32,
+    total_samples: usize,
+) -> Vec<SpeechSpan> {
     let to_samples = |cs: f32| -> usize {
         let samples = (f64::from(cs.max(0.0)) / 100.0 * f64::from(sample_rate)).round();
         (samples as usize).min(total_samples)
@@ -72,7 +76,12 @@ pub fn spans_from_centiseconds(segments: &[(f32, f32)], sample_rate: u32, total_
 
 /// Pads every span, clamps it to the clip and merges spans that overlap or
 /// are closer than `merge_gap` samples. Input order does not matter.
-pub fn merge_spans(spans: &[SpeechSpan], pad: usize, merge_gap: usize, total_samples: usize) -> Vec<SpeechSpan> {
+pub fn merge_spans(
+    spans: &[SpeechSpan],
+    pad: usize,
+    merge_gap: usize,
+    total_samples: usize,
+) -> Vec<SpeechSpan> {
     let mut padded: Vec<SpeechSpan> = spans
         .iter()
         .filter(|s| !s.is_empty())
@@ -121,7 +130,12 @@ pub fn seconds_to_samples(seconds: f32, sample_rate: u32) -> usize {
 }
 
 /// Padded, merged speech spans for a clip: exactly what gets transcribed.
-pub fn speech_spans(total_samples: usize, segments: &[(f32, f32)], sample_rate: u32, config: &FilterConfig) -> Vec<SpeechSpan> {
+pub fn speech_spans(
+    total_samples: usize,
+    segments: &[(f32, f32)],
+    sample_rate: u32,
+    config: &FilterConfig,
+) -> Vec<SpeechSpan> {
     let spans = spans_from_centiseconds(segments, sample_rate, total_samples);
     merge_spans(
         &spans,
@@ -132,9 +146,18 @@ pub fn speech_spans(total_samples: usize, segments: &[(f32, f32)], sample_rate: 
 }
 
 /// Full filtering step: raw centisecond segments in, speech-only audio out.
-pub fn filter_speech(samples: &[f32], segments: &[(f32, f32)], sample_rate: u32, config: &FilterConfig) -> Vec<f32> {
+pub fn filter_speech(
+    samples: &[f32],
+    segments: &[(f32, f32)],
+    sample_rate: u32,
+    config: &FilterConfig,
+) -> Vec<f32> {
     let merged = speech_spans(samples.len(), segments, sample_rate, config);
-    extract_speech(samples, &merged, seconds_to_samples(config.joiner_seconds, sample_rate))
+    extract_speech(
+        samples,
+        &merged,
+        seconds_to_samples(config.joiner_seconds, sample_rate),
+    )
 }
 
 /// Splits spans longer than `limit` into consecutive pieces of at most `limit`
@@ -170,7 +193,9 @@ pub fn group_spans(spans: &[SpeechSpan], limit: usize, joiner: usize) -> Vec<Vec
             current.push(span);
             continue;
         }
-        let grown = current_len.saturating_add(joiner).saturating_add(span.len());
+        let grown = current_len
+            .saturating_add(joiner)
+            .saturating_add(span.len());
         if grown > limit {
             chunks.push(std::mem::take(&mut current));
             current_len = span.len();
@@ -195,7 +220,9 @@ impl SileroVad {
         let path = model
             .to_str()
             .filter(|p| !p.contains('\0'))
-            .ok_or_else(|| TranscribeError::ModelLoad(format!("ruta inválida: {}", model.display())))?;
+            .ok_or_else(|| {
+                TranscribeError::ModelLoad(format!("ruta inválida: {}", model.display()))
+            })?;
         let mut params = WhisperVadContextParams::new();
         params.set_n_threads(n_threads);
         // The VAD model is tiny; keeping it on CPU avoids competing with Whisper for VRAM.
@@ -277,7 +304,10 @@ mod tests {
         // 10 s clip, speech at 1–2 s and 8–9 s, silence elsewhere.
         let rate = 16_000;
         let mut samples = vec![0.0_f32; 10 * rate as usize];
-        for range in [rate as usize..2 * rate as usize, 8 * rate as usize..9 * rate as usize] {
+        for range in [
+            rate as usize..2 * rate as usize,
+            8 * rate as usize..9 * rate as usize,
+        ] {
             for s in &mut samples[range] {
                 *s = 0.5;
             }
@@ -358,7 +388,10 @@ mod tests {
     fn group_never_panics_on_a_degenerate_limit() {
         // A limit below the joiner still yields usable, ordered chunks.
         let chunks = group_spans(&[span(0, 4), span(10, 14)], 1, 8);
-        assert_eq!(flatten(&chunks), split_long_spans(&[span(0, 4), span(10, 14)], 9));
+        assert_eq!(
+            flatten(&chunks),
+            split_long_spans(&[span(0, 4), span(10, 14)], 9)
+        );
         assert!(chunks.iter().all(|c| extracted_len(c, 8) <= 9));
     }
 
@@ -366,8 +399,17 @@ mod tests {
     fn speech_spans_match_the_filtered_audio() {
         let rate = 16_000;
         let samples = vec![0.5_f32; 10 * rate as usize];
-        let config = FilterConfig { pad_seconds: 0.1, merge_gap_seconds: 0.5, joiner_seconds: 0.3 };
-        let spans = speech_spans(samples.len(), &[(100.0, 200.0), (800.0, 900.0)], rate, &config);
+        let config = FilterConfig {
+            pad_seconds: 0.1,
+            merge_gap_seconds: 0.5,
+            joiner_seconds: 0.3,
+        };
+        let spans = speech_spans(
+            samples.len(),
+            &[(100.0, 200.0), (800.0, 900.0)],
+            rate,
+            &config,
+        );
         assert_eq!(spans, vec![span(14_400, 33_600), span(126_400, 145_600)]);
         assert_eq!(
             extracted_len(&spans, seconds_to_samples(0.3, rate)),

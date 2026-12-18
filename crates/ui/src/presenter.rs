@@ -182,7 +182,10 @@ pub fn format_mmss(elapsed: Duration) -> String {
 pub fn present(state: &UiState) -> Presentation {
     let transcript_visible =
         matches!(state.dictation, DictationState::Ready { .. }) || state.history_editing;
-    let tabs_enabled = matches!(state.dictation, DictationState::Idle | DictationState::Ready { .. });
+    let tabs_enabled = matches!(
+        state.dictation,
+        DictationState::Idle | DictationState::Ready { .. }
+    );
     let mut presentation = Presentation {
         tone: Tone::Idle,
         status: String::from("Listo"),
@@ -193,7 +196,11 @@ pub fn present(state: &UiState) -> Presentation {
         message: None,
         error: None,
         actions: vec![Action::Grab],
-        tab: if tabs_enabled { state.tab } else { Tab::Dictation },
+        tab: if tabs_enabled {
+            state.tab
+        } else {
+            Tab::Dictation
+        },
         tabs_enabled,
         transcript_visible,
         download_visible: false,
@@ -455,12 +462,11 @@ pub fn settings_view(
             selected,
         });
     }
-    let microphone_missing = settings.microphone.as_ref().is_some_and(|chosen| {
-        !devices.iter().any(|device| &device.id == chosen)
-    });
-    if microphone_missing
-        && let Some(chosen) = &settings.microphone
-    {
+    let microphone_missing = settings
+        .microphone
+        .as_ref()
+        .is_some_and(|chosen| !devices.iter().any(|device| &device.id == chosen));
+    if microphone_missing && let Some(chosen) = &settings.microphone {
         selected_name = format!("{chosen} (no disponible)");
     }
     rows.push(SettingsRow {
@@ -980,7 +986,10 @@ mod tests {
             ..UiState::default()
         };
         let view = present(&state);
-        assert!(view.copy_confirmed, "rediseño S8: the button shows the animated check");
+        assert!(
+            view.copy_confirmed,
+            "rediseño S8: the button shows the animated check"
+        );
     }
 
     #[test]
@@ -1055,7 +1064,11 @@ mod tests {
         settings.acceleration = Acceleration::Automatic;
         assert_eq!(
             settings_chips(&settings, true),
-            vec!["Idioma: Automático", "Aceleración: Automática", "Copia automática"]
+            vec![
+                "Idioma: Automático",
+                "Aceleración: Automática",
+                "Copia automática"
+            ]
         );
         settings.acceleration = Acceleration::Cpu;
         assert_eq!(
@@ -1076,7 +1089,10 @@ mod tests {
         assert_eq!(
             groups,
             vec![
-                ("Copiar automáticamente al terminar", SettingsGroup::Dictation),
+                (
+                    "Copiar automáticamente al terminar",
+                    SettingsGroup::Dictation
+                ),
                 ("Micrófono", SettingsGroup::Dictation),
                 ("Idioma", SettingsGroup::Dictation),
                 ("Conservar audios", SettingsGroup::Storage),
@@ -1084,7 +1100,10 @@ mod tests {
                 ("Aceleración", SettingsGroup::Performance),
             ]
         );
-        let titles: Vec<&str> = SettingsGroup::ALL.iter().map(|group| group.title()).collect();
+        let titles: Vec<&str> = SettingsGroup::ALL
+            .iter()
+            .map(|group| group.title())
+            .collect();
         assert_eq!(titles, ["Dictado", "Almacenamiento", "Rendimiento"]);
     }
 
@@ -1315,7 +1334,10 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec![("Español", true), ("Inglés", false), ("Automático", false)]
             );
-            assert_eq!(language.choices[2].value, SettingsValue::Language(Language::Automatic));
+            assert_eq!(
+                language.choices[2].value,
+                SettingsValue::Language(Language::Automatic)
+            );
         }
     }
 
@@ -1505,7 +1527,11 @@ mod tests {
             vec![
                 ("más de 1 día", HistoryDeleteRange::MoreThanOneDay, false),
                 ("más de 7 días", HistoryDeleteRange::MoreThanSevenDays, true),
-                ("más de 30 días", HistoryDeleteRange::MoreThanThirtyDays, false),
+                (
+                    "más de 30 días",
+                    HistoryDeleteRange::MoreThanThirtyDays,
+                    false
+                ),
                 ("Todo", HistoryDeleteRange::Everything, false),
             ]
         );
@@ -1524,8 +1550,14 @@ mod tests {
         let empty = delete_modal_view(HistoryDeleteRange::MoreThanOneDay, &counts(0, 7, 30, 100));
         assert_eq!(empty.count, 0);
         assert_eq!(empty.confirm_label, "Nada que borrar");
-        assert!(!empty.confirm_enabled, "sin entradas no hay nada que confirmar");
-        let three = delete_modal_view(HistoryDeleteRange::MoreThanThirtyDays, &counts(0, 7, 30, 100));
+        assert!(
+            !empty.confirm_enabled,
+            "sin entradas no hay nada que confirmar"
+        );
+        let three = delete_modal_view(
+            HistoryDeleteRange::MoreThanThirtyDays,
+            &counts(0, 7, 30, 100),
+        );
         assert_eq!(three.confirm_label, "Borrar 30 entradas");
         assert!(three.confirm_enabled);
     }
@@ -1589,7 +1621,11 @@ mod tests {
             state.push_level(1.5);
         }
         assert_eq!(state.level_history.len(), METER_BARS);
-        assert!(meter_bars(&state.level_history).iter().all(|bar| *bar == 1.0));
+        assert!(
+            meter_bars(&state.level_history)
+                .iter()
+                .all(|bar| *bar == 1.0)
+        );
     }
 
     #[test]
@@ -1621,8 +1657,15 @@ mod tests {
             edited: false,
         }];
         assert_eq!(modal_text_to_save(&items, 4, "original"), None);
-        assert_eq!(modal_text_to_save(&items, 4, "corregido").as_deref(), Some("corregido"));
-        assert_eq!(modal_text_to_save(&items, 5, "corregido"), None, "entrada borrada");
+        assert_eq!(
+            modal_text_to_save(&items, 4, "corregido").as_deref(),
+            Some("corregido")
+        );
+        assert_eq!(
+            modal_text_to_save(&items, 5, "corregido"),
+            None,
+            "entrada borrada"
+        );
     }
 
     #[test]
@@ -1725,7 +1768,10 @@ mod tests {
             auto_copy: true,
             ..Settings::default()
         };
-        assert_eq!(settings_chips(&settings, false), vec!["Idioma: Español", "Copia automática"]);
+        assert_eq!(
+            settings_chips(&settings, false),
+            vec!["Idioma: Español", "Copia automática"]
+        );
     }
 
     #[test]
@@ -1738,7 +1784,10 @@ mod tests {
         };
         let view = present(&state);
         assert!(view.transcript_visible);
-        assert!(view.copy_confirmed, "rediseño S8: the button shows the animated check");
+        assert!(
+            view.copy_confirmed,
+            "rediseño S8: the button shows the animated check"
+        );
     }
 
     #[test]

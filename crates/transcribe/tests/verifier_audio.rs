@@ -29,7 +29,11 @@ fn s3_an_old_float_stereo_48k_recording_still_loads_as_16k_mono() {
     let path = dir.path().join("viejo.wav");
     write_float_stereo_48k(&path, 1.0, 440.0);
     let samples = load_for_whisper(&path).expect("load old recording");
-    assert!((samples.len() as i64 - 16_000).abs() <= 2, "len = {}", samples.len());
+    assert!(
+        (samples.len() as i64 - 16_000).abs() <= 2,
+        "len = {}",
+        samples.len()
+    );
     let crossings = samples
         .windows(2)
         .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))

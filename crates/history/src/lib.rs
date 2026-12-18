@@ -335,7 +335,9 @@ mod tests {
     #[test]
     fn an_unopenable_path_still_reports_the_open_error() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let err = History::open(dir.path()).err().expect("un directorio no es un historial");
+        let err = History::open(dir.path())
+            .err()
+            .expect("un directorio no es un historial");
         assert!(matches!(err, HistoryError::Open { .. }), "{err:?}");
     }
 
@@ -345,7 +347,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, path) = temp_db();
         std::fs::write(&path, b"").expect("base vacía");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod base");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod base");
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut raw = path.as_os_str().to_owned();
             raw.push(suffix);
@@ -354,7 +357,11 @@ mod tests {
             std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o644)).expect("chmod");
             History::open(&path).expect("abrir historial");
             if side.exists() {
-                assert_eq!(mode_of(&side) & 0o077, 0, "{suffix} quedó legible por otros");
+                assert_eq!(
+                    mode_of(&side) & 0o077,
+                    0,
+                    "{suffix} quedó legible por otros"
+                );
             }
         }
     }
@@ -406,7 +413,11 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
             .expect("contar");
         // One row per migration plus the future version inserted above.
-        assert_eq!(rows, SCHEMA_VERSION + 1, "las filas de versión quedan intactas");
+        assert_eq!(
+            rows,
+            SCHEMA_VERSION + 1,
+            "las filas de versión quedan intactas"
+        );
     }
 
     #[test]
@@ -503,9 +514,24 @@ mod tests {
             .expect("versión 1");
             conn.execute_batch(MIGRATIONS[0]).expect("tabla v1");
             for (created, duration, audio, text) in [
-                ("2026-12-13T21:15:00-03:00", 42_500_i64, "/tmp/a.wav", String::from("Hola, ¿qué tal?")),
-                ("2026-12-12T09:00:00-03:00", 0_i64, "/tmp/b.wav", String::new()),
-                ("2026-12-11T23:59:59-03:00", 3_600_000_i64, "/espacio/ñandú.wav", "larga ".repeat(300)),
+                (
+                    "2026-12-13T21:15:00-03:00",
+                    42_500_i64,
+                    "/tmp/a.wav",
+                    String::from("Hola, ¿qué tal?"),
+                ),
+                (
+                    "2026-12-12T09:00:00-03:00",
+                    0_i64,
+                    "/tmp/b.wav",
+                    String::new(),
+                ),
+                (
+                    "2026-12-11T23:59:59-03:00",
+                    3_600_000_i64,
+                    "/espacio/ñandú.wav",
+                    "larga ".repeat(300),
+                ),
             ] {
                 conn.execute(
                     "INSERT INTO dictations (created_at, duration_ms, audio_path, text) VALUES (?1, ?2, ?3, ?4)",
@@ -516,7 +542,10 @@ mod tests {
         }
         let history = History::open(&path).expect("migrar a v2");
         let items = history.list().expect("lista");
-        assert_eq!(items.iter().map(|item| item.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(
+            items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
         assert_eq!(items[0].duration, Duration::from_millis(42_500));
         assert_eq!(items[1].text, "", "el texto vacío se conserva");
         assert_eq!(items[1].duration, Duration::from_millis(0));
@@ -557,12 +586,17 @@ mod tests {
                 let barrier = barrier.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    History::open(&path).map(|_| ()).map_err(|err| err.to_string())
+                    History::open(&path)
+                        .map(|_| ())
+                        .map_err(|err| err.to_string())
                 })
             })
             .collect();
         for handle in handles {
-            handle.join().expect("hilo").expect("cada apertura migra o salta");
+            handle
+                .join()
+                .expect("hilo")
+                .expect("cada apertura migra o salta");
         }
         let history = History::open(&path).expect("abrir");
         assert_eq!(history.schema_version().expect("version"), 2);
@@ -579,7 +613,10 @@ mod tests {
         assert!(history.update_text(id, "original").expect("revertir"));
         let row = history.get(id).expect("leer").expect("existe");
         assert_eq!(row.text, "original");
-        assert!(row.edited, "«editado» no se borra al volver al texto original");
+        assert!(
+            row.edited,
+            "«editado» no se borra al volver al texto original"
+        );
         assert!(!history.update_text(id + 1, "x").expect("desconocido"));
         assert_eq!(history.list().expect("lista").len(), 1);
     }

@@ -52,5 +52,8 @@ fn notify_ready(text: &str) {
 
 #[cfg(not(target_os = "linux"))]
 fn notify_ready(text: &str) {
-    tracing::debug!(chars = text.chars().count(), "notificaciones no implementadas en este sistema");
+    tracing::debug!(
+        chars = text.chars().count(),
+        "notificaciones no implementadas en este sistema"
+    );
 }

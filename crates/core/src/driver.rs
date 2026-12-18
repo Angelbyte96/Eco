@@ -122,7 +122,10 @@ pub enum DriverCommand {
     /// S6: ask for the size of the deletable audios (answered with [`DriverEvent::AudioUsage`]).
     LoadAudioUsage,
     /// S12: store the edited text of a history entry.
-    SaveHistoryText { id: i64, text: String },
+    SaveHistoryText {
+        id: i64,
+        text: String,
+    },
     /// S12: ask for the history list (answered with [`DriverEvent::History`]).
     LoadHistory,
     /// S13: ask for the filtered microphone list (answered with [`DriverEvent::Devices`]).

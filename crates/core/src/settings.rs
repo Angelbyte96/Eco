@@ -473,7 +473,10 @@ mod tests {
 
     #[test]
     fn language_labels_codes_and_order() {
-        assert_eq!(Language::ALL.map(Language::label), ["Español", "Inglés", "Automático"]);
+        assert_eq!(
+            Language::ALL.map(Language::label),
+            ["Español", "Inglés", "Automático"]
+        );
         assert_eq!(Language::Spanish.whisper_code(), Some("es"));
         assert_eq!(Language::English.whisper_code(), Some("en"));
         assert_eq!(Language::Automatic.whisper_code(), None);

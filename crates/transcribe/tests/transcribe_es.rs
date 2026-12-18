@@ -11,13 +11,17 @@
 
 use std::path::{Path, PathBuf};
 
-use eco_transcribe::{Backend, CancelToken, SILERO_VAD, Transcriber, WHISPER_LARGE_V3_TURBO, audio, models};
+use eco_transcribe::{
+    Backend, CancelToken, SILERO_VAD, Transcriber, WHISPER_LARGE_V3_TURBO, audio, models,
+};
 
 fn models_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("ECO_MODELS_DIR") {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     home.join(".local/share/eco/models")
 }
 
@@ -141,7 +145,11 @@ fn long_dictation_does_not_repeat_sentences() {
         .collect();
     assert_eq!(verses.len(), 4, "se esperaban cuatro versos en el fixture");
     for (index, verse) in verses.iter().enumerate() {
-        let opening = verse.split_whitespace().take(4).collect::<Vec<_>>().join(" ");
+        let opening = verse
+            .split_whitespace()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
         let spoken = copies + usize::from(index == 0);
         let heard = text.matches(&opening).count();
         assert!(

@@ -107,7 +107,11 @@ impl Recorder {
                 return Err(CaptureError::Internal(err.to_string()));
             }
         };
-        info!(rate = format.sample_rate, channels = format.channels, "grabación iniciada");
+        info!(
+            rate = format.sample_rate,
+            channels = format.channels,
+            "grabación iniciada"
+        );
         Ok(Self {
             source,
             writer: Some(writer),
@@ -154,10 +158,12 @@ impl Recorder {
     pub fn stop(mut self) -> Result<RecordingSummary, CaptureError> {
         self.source.stop();
         match self.writer.take() {
-            Some(handle) => handle
-                .join()
-                .map_err(|_| CaptureError::Internal("el hilo del archivo WAV terminó con pánico".into())),
-            None => Err(CaptureError::Internal("la grabación ya estaba detenida".into())),
+            Some(handle) => handle.join().map_err(|_| {
+                CaptureError::Internal("el hilo del archivo WAV terminó con pánico".into())
+            }),
+            None => Err(CaptureError::Internal(
+                "la grabación ya estaba detenida".into(),
+            )),
         }
     }
 }
@@ -228,7 +234,9 @@ impl Converter {
     fn push(&mut self, samples: &[f32]) -> Result<Vec<f32>, CaptureError> {
         let mono = eco_dsp::downmix_to_mono(samples, self.from.channels);
         match &mut self.resampler {
-            Some(rs) => rs.push(&mono).map_err(|e| CaptureError::Internal(e.to_string())),
+            Some(rs) => rs
+                .push(&mono)
+                .map_err(|e| CaptureError::Internal(e.to_string())),
             None => Ok(mono),
         }
     }
@@ -236,7 +244,9 @@ impl Converter {
     /// Releases the resampler tail so the end of a segment is never lost.
     fn flush(&mut self) -> Result<Vec<f32>, CaptureError> {
         match &mut self.resampler {
-            Some(rs) => rs.flush().map_err(|e| CaptureError::Internal(e.to_string())),
+            Some(rs) => rs
+                .flush()
+                .map_err(|e| CaptureError::Internal(e.to_string())),
             None => Ok(Vec::new()),
         }
     }
@@ -257,10 +267,15 @@ fn write_loop(
     let mut reconnections = 0_u32;
     let mut failure: Option<CaptureError> = None;
 
-    let write = |wav: &mut WavWriter, samples: &[f32], frames: &mut u64, since_flush: &mut u64| -> Result<(), CaptureError> {
+    let write = |wav: &mut WavWriter,
+                 samples: &[f32],
+                 frames: &mut u64,
+                 since_flush: &mut u64|
+     -> Result<(), CaptureError> {
         for &s in samples {
             // Clamping keeps a loud peak in range instead of wrapping around (S3).
-            wav.write_sample(to_i16(s)).map_err(CaptureError::from_wav)?;
+            wav.write_sample(to_i16(s))
+                .map_err(CaptureError::from_wav)?;
         }
         let written = samples.len() as u64 / channels;
         *frames += written;
@@ -359,7 +374,11 @@ mod tests {
 
     impl ScriptedSource {
         fn new(format: StreamFormat, script: Vec<SourceEvent>) -> Self {
-            Self { format, script, sender: None }
+            Self {
+                format,
+                script,
+                sender: None,
+            }
         }
     }
 
@@ -367,7 +386,10 @@ mod tests {
         fn name(&self) -> String {
             "scripted".into()
         }
-        fn start(&mut self, events: flume::Sender<SourceEvent>) -> Result<StreamFormat, CaptureError> {
+        fn start(
+            &mut self,
+            events: flume::Sender<SourceEvent>,
+        ) -> Result<StreamFormat, CaptureError> {
             for event in self.script.drain(..) {
                 events.send(event).expect("send");
             }
@@ -435,7 +457,10 @@ mod tests {
         fn name(&self) -> String {
             format!("mic-{}", self.index)
         }
-        fn start(&mut self, events: flume::Sender<SourceEvent>) -> Result<StreamFormat, CaptureError> {
+        fn start(
+            &mut self,
+            events: flume::Sender<SourceEvent>,
+        ) -> Result<StreamFormat, CaptureError> {
             if let Ok(mut slot) = self.shared.lock() {
                 *slot = Some(events.clone());
             }
@@ -467,7 +492,10 @@ mod tests {
         fn name(&self) -> String {
             "none".into()
         }
-        fn start(&mut self, _events: flume::Sender<SourceEvent>) -> Result<StreamFormat, CaptureError> {
+        fn start(
+            &mut self,
+            _events: flume::Sender<SourceEvent>,
+        ) -> Result<StreamFormat, CaptureError> {
             Err(CaptureError::NoDevice)
         }
         fn stop(&mut self) {}
@@ -482,7 +510,10 @@ mod tests {
             hound::SampleFormat::Int,
             "la grabación se escribe como PCM entero"
         );
-        let samples = reader.samples::<i16>().map(|s| s.expect("sample")).collect();
+        let samples = reader
+            .samples::<i16>()
+            .map(|s| s.expect("sample"))
+            .collect();
         (spec, samples)
     }
 
@@ -511,42 +542,72 @@ mod tests {
     fn one_second_of_48k_stereo_becomes_one_second_of_mono_16k_16bit() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let device = StreamFormat { sample_rate: 48_000, channels: 2 };
-        let source = ScriptedSource::new(
-            device,
-            vec![SourceEvent::Samples(vec![0.25; 48_000 * 2])],
-        );
+        let device = StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let source =
+            ScriptedSource::new(device, vec![SourceEvent::Samples(vec![0.25; 48_000 * 2])]);
         let (tx, _rx) = flume::unbounded();
         let recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
         let summary = recorder.stop().expect("stop");
 
         assert_eq!(summary.error, None);
-        assert_eq!(summary.frames, 16_000, "1 s de entrada son 1 s en el archivo");
-        assert_eq!(summary.duration, Duration::from_secs(1), "la duración se conserva");
-        assert_eq!(summary.format, StreamFormat { sample_rate: 16_000, channels: 1 });
+        assert_eq!(
+            summary.frames, 16_000,
+            "1 s de entrada son 1 s en el archivo"
+        );
+        assert_eq!(
+            summary.duration,
+            Duration::from_secs(1),
+            "la duración se conserva"
+        );
+        assert_eq!(
+            summary.format,
+            StreamFormat {
+                sample_rate: 16_000,
+                channels: 1
+            }
+        );
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
-        assert!((samples.len() as i64 - 16_000).abs() <= 2, "frames = {}", samples.len());
-        assert_all_near(&samples[100..15_900], 0.25, 3.0, "la señal constante sobrevive");
+        assert!(
+            (samples.len() as i64 - 16_000).abs() <= 2,
+            "frames = {}",
+            samples.len()
+        );
+        assert_all_near(
+            &samples[100..15_900],
+            0.25,
+            3.0,
+            "la señal constante sobrevive",
+        );
     }
 
     #[test]
     fn switching_device_mid_recording_keeps_one_file_and_every_frame() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let session = StreamFormat { sample_rate: 48_000, channels: 2 };
+        let session = StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
         let (source, switches, shared) = SwitchableSource::new(false, vec![session, session]);
         let (tx, _rx) = flume::unbounded();
         let mut recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
         let events = device(&shared);
-        events.send(SourceEvent::Samples(vec![0.1; 48_000 * 2])).expect("pre-switch");
+        events
+            .send(SourceEvent::Samples(vec![0.1; 48_000 * 2]))
+            .expect("pre-switch");
 
         let name = recorder
             .switch_device(DeviceChoice::Id("pipewire:usb-mic".into()))
             .expect("el cambio de micrófono funciona en vivo");
         assert_eq!(name, "mic-1");
         assert_eq!(recorder.device_name(), "mic-1");
-        events.send(SourceEvent::Samples(vec![0.2; 48_000 * 2])).expect("post-switch");
+        events
+            .send(SourceEvent::Samples(vec![0.2; 48_000 * 2]))
+            .expect("post-switch");
         drop(events);
 
         let summary = recorder.stop().expect("stop");
@@ -554,38 +615,72 @@ mod tests {
             switches.lock().expect("switches").clone(),
             vec![DeviceChoice::Id("pipewire:usb-mic".into())]
         );
-        assert_eq!(summary.frames, 32_000, "un solo archivo con 1 s + 1 s de audio");
-        assert_eq!(summary.error, None, "no se pierde audio al cambiar de dispositivo");
+        assert_eq!(
+            summary.frames, 32_000,
+            "un solo archivo con 1 s + 1 s de audio"
+        );
+        assert_eq!(
+            summary.error, None,
+            "no se pierde audio al cambiar de dispositivo"
+        );
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
-        assert!((samples.len() as i64 - 32_000).abs() <= 2, "frames = {}", samples.len());
-        assert_all_near(&samples[1_000..15_000], 0.1, 3.0, "lo grabado antes del cambio");
-        assert_all_near(&samples[17_000..31_000], 0.2, 3.0, "el audio del dispositivo nuevo");
+        assert!(
+            (samples.len() as i64 - 32_000).abs() <= 2,
+            "frames = {}",
+            samples.len()
+        );
+        assert_all_near(
+            &samples[1_000..15_000],
+            0.1,
+            3.0,
+            "lo grabado antes del cambio",
+        );
+        assert_all_near(
+            &samples[17_000..31_000],
+            0.2,
+            3.0,
+            "el audio del dispositivo nuevo",
+        );
     }
 
     #[test]
     fn switching_to_a_device_with_another_rate_and_channels_keeps_one_mono_16k_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let session = StreamFormat { sample_rate: 48_000, channels: 2 };
-        let other = StreamFormat { sample_rate: 44_100, channels: 1 };
+        let session = StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let other = StreamFormat {
+            sample_rate: 44_100,
+            channels: 1,
+        };
         let (source, _switches, shared) = SwitchableSource::new(false, vec![session, other]);
         let (tx, _rx) = flume::unbounded();
         let mut recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
         let events = device(&shared);
-        events.send(SourceEvent::Samples(vec![0.1; 48_000 * 2])).expect("pre-switch");
+        events
+            .send(SourceEvent::Samples(vec![0.1; 48_000 * 2]))
+            .expect("pre-switch");
 
         recorder
             .switch_device(DeviceChoice::SystemDefault)
             .expect("cambio al predeterminado del sistema");
-        events.send(SourceEvent::Samples(vec![0.3; 44_100])).expect("post-switch");
+        events
+            .send(SourceEvent::Samples(vec![0.3; 44_100]))
+            .expect("post-switch");
         drop(events);
 
         let summary = recorder.stop().expect("stop");
         assert_eq!(summary.frames, 32_000, "1 s a 48 kHz + 1 s a 44,1 kHz mono");
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
-        assert!((samples.len() as i64 - 32_000).abs() <= 2, "frames = {}", samples.len());
+        assert!(
+            (samples.len() as i64 - 32_000).abs() <= 2,
+            "frames = {}",
+            samples.len()
+        );
         assert_all_near(&samples[1_000..15_000], 0.1, 3.0, "antes del cambio");
         assert_all_near(&samples[17_000..31_000], 0.3, 3.0, "después del cambio");
     }
@@ -594,24 +689,44 @@ mod tests {
     fn a_failed_switch_keeps_the_previous_device_and_reports_the_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let session = StreamFormat { sample_rate: 16_000, channels: 1 };
+        let session = StreamFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
         let (source, _switches, shared) = SwitchableSource::new(true, vec![session]);
         let (tx, _rx) = flume::unbounded();
         let mut recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
         let events = device(&shared);
-        events.send(SourceEvent::Samples(vec![0.4; 16_000])).expect("pre-switch");
+        events
+            .send(SourceEvent::Samples(vec![0.4; 16_000]))
+            .expect("pre-switch");
 
         let err = recorder
             .switch_device(DeviceChoice::Id("pipewire:roto".into()))
             .expect_err("el micrófono elegido no se pudo abrir");
         assert_eq!(err, CaptureError::NoDevice);
-        assert_eq!(recorder.device_name(), "mic-0", "sigue con el dispositivo anterior");
-        events.send(SourceEvent::Samples(vec![0.4; 8_000])).expect("sigue grabando");
+        assert_eq!(
+            recorder.device_name(),
+            "mic-0",
+            "sigue con el dispositivo anterior"
+        );
+        events
+            .send(SourceEvent::Samples(vec![0.4; 8_000]))
+            .expect("sigue grabando");
         drop(events);
 
         let summary = recorder.stop().expect("stop");
-        assert_eq!(summary.format, StreamFormat { sample_rate: 16_000, channels: 1 });
-        assert_eq!(summary.frames, 24_000, "el audio posterior al fallo no se pierde");
+        assert_eq!(
+            summary.format,
+            StreamFormat {
+                sample_rate: 16_000,
+                channels: 1
+            }
+        );
+        assert_eq!(
+            summary.frames, 24_000,
+            "el audio posterior al fallo no se pierde"
+        );
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
         assert_eq!(samples.len(), 24_000);
@@ -622,11 +737,17 @@ mod tests {
     fn writes_a_16k_mono_device_without_resampling() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let device = StreamFormat { sample_rate: 16_000, channels: 1 };
+        let device = StreamFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
         let chunk: Vec<f32> = (0..960).map(|i| (i as f32 / 960.0) - 0.5).collect();
         let source = ScriptedSource::new(
             device,
-            vec![SourceEvent::Samples(chunk.clone()), SourceEvent::Samples(chunk.clone())],
+            vec![
+                SourceEvent::Samples(chunk.clone()),
+                SourceEvent::Samples(chunk.clone()),
+            ],
         );
         let (tx, _rx) = flume::unbounded();
         let recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
@@ -637,8 +758,16 @@ mod tests {
         assert_eq!(summary.error, None);
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
-        let expected: Vec<f32> = [chunk.clone(), chunk].concat().iter().map(|s| pcm(*s)).collect();
-        assert_eq!(samples.len(), expected.len(), "no se inventan ni se pierden muestras");
+        let expected: Vec<f32> = [chunk.clone(), chunk]
+            .concat()
+            .iter()
+            .map(|s| pcm(*s))
+            .collect();
+        assert_eq!(
+            samples.len(),
+            expected.len(),
+            "no se inventan ni se pierden muestras"
+        );
         for (written, want) in samples.iter().zip(&expected) {
             assert!(
                 (f32::from(*written) - want).abs() <= 1.0,
@@ -651,10 +780,15 @@ mod tests {
     fn out_of_range_input_is_clamped_instead_of_wrapping() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let device = StreamFormat { sample_rate: 16_000, channels: 1 };
+        let device = StreamFormat {
+            sample_rate: 16_000,
+            channels: 1,
+        };
         let source = ScriptedSource::new(
             device,
-            vec![SourceEvent::Samples(vec![2.0, -2.0, 1.5, -1.5, 0.0, 1.0, -1.0])],
+            vec![SourceEvent::Samples(vec![
+                2.0, -2.0, 1.5, -1.5, 0.0, 1.0, -1.0,
+            ])],
         );
         let (tx, _rx) = flume::unbounded();
         let recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
@@ -663,14 +797,20 @@ mod tests {
         assert_eq!(summary.error, None);
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
-        assert_eq!(samples, vec![32_767, -32_768, 32_767, -32_768, 0, 32_767, -32_767]);
+        assert_eq!(
+            samples,
+            vec![32_767, -32_768, 32_767, -32_768, 0, 32_767, -32_767]
+        );
     }
 
     #[test]
     fn one_minute_of_48k_stereo_weighs_about_two_megabytes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let device = StreamFormat { sample_rate: 48_000, channels: 2 };
+        let device = StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
         let source = ScriptedSource::new(
             device,
             vec![SourceEvent::Samples(vec![0.1; 48_000 * 2 * 60])],
@@ -683,20 +823,31 @@ mod tests {
         assert_eq!(summary.frames, 960_000, "un minuto a 16 kHz");
         // 960_000 frames × 2 bytes + the 44-byte WAV header.
         let bytes = std::fs::metadata(&path).expect("metadata").len();
-        assert_eq!(bytes, 1_920_044, "un minuto ocupa {bytes} bytes (≈1,92 MB/min, ≈115 MB/h)");
+        assert_eq!(
+            bytes, 1_920_044,
+            "un minuto ocupa {bytes} bytes (≈1,92 MB/min, ≈115 MB/h)"
+        );
     }
 
     #[test]
     fn reconnection_with_new_format_keeps_one_mono_16k_file_and_audio() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let session = StreamFormat { sample_rate: 48_000, channels: 2 };
-        let after = StreamFormat { sample_rate: 44_100, channels: 1 };
+        let session = StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let after = StreamFormat {
+            sample_rate: 44_100,
+            channels: 1,
+        };
         let script = vec![
             SourceEvent::Samples(vec![0.1; 48_000 * 2]), // 1 s before the loss
             SourceEvent::Lost("desconectado".into()),
             SourceEvent::FormatChanged(after),
-            SourceEvent::Recovered { device: "USB".into() },
+            SourceEvent::Recovered {
+                device: "USB".into(),
+            },
             SourceEvent::Samples(vec![0.2; 44_100]), // 1 s after, mono 44.1 kHz
         ];
         let (tx, rx) = flume::unbounded();
@@ -716,16 +867,33 @@ mod tests {
         );
         let (spec, samples) = read_wav(&path);
         assert_session_spec(&spec);
-        assert!((samples.len() as i64 - 32_000).abs() <= 2, "frames = {}", samples.len());
-        assert_all_near(&samples[1_000..15_000], 0.1, 3.0, "audio antes de perder el micrófono");
-        assert_all_near(&samples[17_000..31_000], 0.2, 3.0, "audio después de reconectar");
+        assert!(
+            (samples.len() as i64 - 32_000).abs() <= 2,
+            "frames = {}",
+            samples.len()
+        );
+        assert_all_near(
+            &samples[1_000..15_000],
+            0.1,
+            3.0,
+            "audio antes de perder el micrófono",
+        );
+        assert_all_near(
+            &samples[17_000..31_000],
+            0.2,
+            3.0,
+            "audio después de reconectar",
+        );
     }
 
     #[test]
     fn level_reflects_the_captured_signal_not_the_file_format() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("rec.wav");
-        let device = StreamFormat { sample_rate: 48_000, channels: 2 };
+        let device = StreamFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
         let source = ScriptedSource::new(device, vec![SourceEvent::Samples(vec![1.0; 48_000 * 2])]);
         let (tx, _rx) = flume::unbounded();
         let recorder = Recorder::start(Box::new(source), &path, tx).expect("start");
@@ -754,6 +922,9 @@ mod tests {
     fn storage_full_maps_to_disk_full() {
         let io = std::io::Error::from(std::io::ErrorKind::StorageFull);
         assert_eq!(CaptureError::from_io(&io), CaptureError::DiskFull);
-        assert_eq!(CaptureError::from_wav(hound::Error::IoError(io)), CaptureError::DiskFull);
+        assert_eq!(
+            CaptureError::from_wav(hound::Error::IoError(io)),
+            CaptureError::DiskFull
+        );
     }
 }

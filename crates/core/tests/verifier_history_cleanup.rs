@@ -23,7 +23,11 @@ fn ids(entries: &[HistoryEntry], today: LocalDate, cleanup: HistoryCleanup) -> V
     history_cleanup_plan(entries, today, cleanup, None).ids
 }
 
-const TODAY: LocalDate = LocalDate { year: 2026, month: 12, day: 13 };
+const TODAY: LocalDate = LocalDate {
+    year: 2026,
+    month: 12,
+    day: 13,
+};
 
 #[test]
 fn s4_one_day_on_the_13th_deletes_the_12th_and_keeps_the_13th() {
@@ -32,7 +36,10 @@ fn s4_one_day_on_the_13th_deletes_the_12th_and_keeps_the_13th() {
         e(2, Some(d(2026, 12, 13)), "/r/b.wav"),
         e(3, Some(d(2026, 12, 11)), "/r/c.wav"),
     ];
-    assert_eq!(ids(&entries, TODAY, HistoryCleanup::OlderThanDays(1)), vec![1, 3]);
+    assert_eq!(
+        ids(&entries, TODAY, HistoryCleanup::OlderThanDays(1)),
+        vec![1, 3]
+    );
 }
 
 #[test]
@@ -41,12 +48,18 @@ fn s4_seven_and_thirty_days_follow_the_calendar_boundary() {
         e(1, Some(d(2026, 12, 6)), "/r/a.wav"),
         e(2, Some(d(2026, 12, 7)), "/r/b.wav"),
     ];
-    assert_eq!(ids(&seven, TODAY, HistoryCleanup::OlderThanDays(7)), vec![1]);
+    assert_eq!(
+        ids(&seven, TODAY, HistoryCleanup::OlderThanDays(7)),
+        vec![1]
+    );
     let thirty = [
         e(1, Some(d(2026, 11, 13)), "/r/a.wav"),
         e(2, Some(d(2026, 11, 14)), "/r/b.wav"),
     ];
-    assert_eq!(ids(&thirty, TODAY, HistoryCleanup::OlderThanDays(30)), vec![1]);
+    assert_eq!(
+        ids(&thirty, TODAY, HistoryCleanup::OlderThanDays(30)),
+        vec![1]
+    );
 }
 
 #[test]
@@ -81,19 +94,36 @@ fn s5_automatic_never_is_a_no_op_and_the_days_match_the_manual_rule() {
         e(2, Some(d(2026, 12, 1)), "/r/viejo.wav"),
         e(3, None, "/r/roto.wav"),
     ];
-    let never = history_cleanup_plan(&entries, TODAY, HistoryCleanup::Automatic(HistoryRetention::Never), None);
+    let never = history_cleanup_plan(
+        &entries,
+        TODAY,
+        HistoryCleanup::Automatic(HistoryRetention::Never),
+        None,
+    );
     assert!(never.is_empty());
     assert!(never.audios.is_empty());
     assert_eq!(
-        ids(&entries, TODAY, HistoryCleanup::Automatic(HistoryRetention::OneDay)),
+        ids(
+            &entries,
+            TODAY,
+            HistoryCleanup::Automatic(HistoryRetention::OneDay)
+        ),
         vec![1, 2]
     );
     assert_eq!(
-        ids(&entries, TODAY, HistoryCleanup::Automatic(HistoryRetention::SevenDays)),
+        ids(
+            &entries,
+            TODAY,
+            HistoryCleanup::Automatic(HistoryRetention::SevenDays)
+        ),
         vec![2]
     );
     assert_eq!(
-        ids(&entries, TODAY, HistoryCleanup::Automatic(HistoryRetention::ThirtyDays)),
+        ids(
+            &entries,
+            TODAY,
+            HistoryCleanup::Automatic(HistoryRetention::ThirtyDays)
+        ),
         Vec::<i64>::new()
     );
 }

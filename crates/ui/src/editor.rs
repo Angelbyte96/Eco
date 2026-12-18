@@ -348,7 +348,10 @@ mod tests {
     fn line_start_bytes_mark_where_each_logical_line_begins() {
         // S13: the view shapes the text and reports a byte index inside one
         // logical line; these are the offsets it adds to reach the text.
-        assert_eq!(TextEditor::with_text("uno\ndos").line_start_bytes(), vec![0, 4]);
+        assert_eq!(
+            TextEditor::with_text("uno\ndos").line_start_bytes(),
+            vec![0, 4]
+        );
         assert_eq!(TextEditor::with_text("a\n").line_start_bytes(), vec![0, 2]);
         assert_eq!(
             TextEditor::with_text("ñ\nb\nc").line_start_bytes(),
@@ -365,7 +368,11 @@ mod tests {
         editor.set_cursor_byte(3);
         assert_eq!(editor.cursor(), 3);
         editor.set_cursor_byte(4);
-        assert_eq!(editor.cursor(), 3, "a byte inside é floors to the character");
+        assert_eq!(
+            editor.cursor(),
+            3,
+            "a byte inside é floors to the character"
+        );
         editor.set_cursor_byte(5);
         assert_eq!(editor.cursor(), 4);
         editor.set_cursor_byte(99);

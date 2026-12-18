@@ -27,7 +27,9 @@ use std::time::Duration;
 
 use tracing::{error, warn};
 
-use crate::protocol::{ProtocolError, Reply, Request, decode_reply, decode_request, encode_reply, encode_request};
+use crate::protocol::{
+    ProtocolError, Reply, Request, decode_reply, decode_request, encode_reply, encode_request,
+};
 
 /// Longest line accepted from a peer, to bound memory use.
 pub const MAX_LINE: usize = 1024 * 1024;
@@ -185,7 +187,9 @@ fn acquire_instance_lock(socket: &Path) -> Result<File, IpcError> {
         })?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => Err(IpcError::AlreadyRunning(socket.to_path_buf())),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(IpcError::AlreadyRunning(socket.to_path_buf()))
+        }
         Err(std::fs::TryLockError::Error(source)) => Err(IpcError::Bind {
             path: socket.to_path_buf(),
             source,
@@ -237,12 +241,12 @@ impl Server {
                 source,
             },
         })?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|source| {
-            IpcError::Bind {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
+            |source| IpcError::Bind {
                 path: path.to_path_buf(),
                 source,
-            }
-        })?;
+            },
+        )?;
         Ok(Self {
             listener: Some(listener),
             path: path.to_path_buf(),
@@ -318,7 +322,9 @@ impl ServerHandle {
     pub fn join(mut self) -> Result<(), IpcError> {
         match self.thread.take() {
             Some(thread) => thread.join().map_err(|_| {
-                IpcError::Thread(std::io::Error::other("el hilo del servidor terminó con pánico"))
+                IpcError::Thread(std::io::Error::other(
+                    "el hilo del servidor terminó con pánico",
+                ))
             }),
             None => Ok(()),
         }

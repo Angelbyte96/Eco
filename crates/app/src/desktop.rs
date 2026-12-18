@@ -27,9 +27,9 @@ pub fn data_home(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<
     {
         return Ok(absolute.to_path_buf());
     }
-    let home = home
-        .map(Path::new)
-        .ok_or_else(|| anyhow::anyhow!("no se pudo determinar el directorio personal del usuario"))?;
+    let home = home.map(Path::new).ok_or_else(|| {
+        anyhow::anyhow!("no se pudo determinar el directorio personal del usuario")
+    })?;
     Ok(home.join(".local/share"))
 }
 
@@ -60,10 +60,7 @@ fn exec_value(exec: &Path) -> String {
         .chars()
         .any(|c| !c.is_ascii_alphanumeric() && !"/._+-".contains(c));
     if needs_quotes {
-        format!(
-            "\"{}\"",
-            value.replace('\\', "\\\\").replace('"', "\\\"")
-        )
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         value
     }
@@ -102,7 +99,8 @@ pub fn install(data_home: &Path, exec: &Path) -> Result<Installed> {
 
 /// `eco install-desktop`.
 pub fn run() -> Result<()> {
-    let exec = std::env::current_exe().context("no se pudo determinar la ruta del ejecutable eco")?;
+    let exec =
+        std::env::current_exe().context("no se pudo determinar la ruta del ejecutable eco")?;
     let home = std::env::var_os("HOME");
     let data = data_home(
         std::env::var_os("XDG_DATA_HOME").as_deref(),

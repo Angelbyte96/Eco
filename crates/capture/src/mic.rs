@@ -116,7 +116,9 @@ pub fn list_input_devices() -> Result<Vec<InputDevice>, CaptureError> {
         .default_input_device()
         .and_then(|d| d.id().ok())
         .map(|id| id.to_string());
-    let devices = host.input_devices().map_err(|e| CaptureError::from_cpal(&e))?;
+    let devices = host
+        .input_devices()
+        .map_err(|e| CaptureError::from_cpal(&e))?;
     let candidates = devices
         .filter_map(|device| {
             let id = device.id().ok()?.to_string();
@@ -205,7 +207,10 @@ impl MicSource {
 
 impl AudioSource for MicSource {
     fn name(&self) -> String {
-        self.current_name.lock().map(|n| n.clone()).unwrap_or_default()
+        self.current_name
+            .lock()
+            .map(|n| n.clone())
+            .unwrap_or_default()
     }
 
     fn start(&mut self, events: flume::Sender<SourceEvent>) -> Result<StreamFormat, CaptureError> {
@@ -222,7 +227,10 @@ impl AudioSource for MicSource {
         match ready_rx.recv() {
             Ok(Ok(format)) => {
                 self.control = Some(control_tx);
-                self.worker = Some(Worker { stop: stop_tx, handle });
+                self.worker = Some(Worker {
+                    stop: stop_tx,
+                    handle,
+                });
                 Ok(format)
             }
             Ok(Err(err)) => {
@@ -231,7 +239,9 @@ impl AudioSource for MicSource {
             }
             Err(_) => {
                 let _ = handle.join();
-                Err(CaptureError::Internal("el hilo del micrófono terminó inesperadamente".into()))
+                Err(CaptureError::Internal(
+                    "el hilo del micrófono terminó inesperadamente".into(),
+                ))
             }
         }
     }
@@ -254,11 +264,16 @@ impl AudioSource for MicSource {
     fn switch_device(&mut self, choice: DeviceChoice) -> Result<String, CaptureError> {
         self.choice = choice.clone();
         let Some(control) = &self.control else {
-            return Err(CaptureError::Internal("el micrófono no está abierto".into()));
+            return Err(CaptureError::Internal(
+                "el micrófono no está abierto".into(),
+            ));
         };
         let (reply_tx, reply_rx) = flume::bounded(1);
         control
-            .send(SwitchRequest { choice, reply: reply_tx })
+            .send(SwitchRequest {
+                choice,
+                reply: reply_tx,
+            })
             .map_err(|_| CaptureError::Internal("el hilo del micrófono terminó".into()))?;
         match reply_rx.recv_timeout(SWITCH_TIMEOUT) {
             Ok(result) => result,
@@ -388,7 +403,8 @@ fn supervise(
                                         // and no new-format sample precedes it.
                                         active.store(NO_ACTIVE_STREAM, Ordering::SeqCst);
                                         if new_format != session_format {
-                                            let _ = events.send(SourceEvent::FormatChanged(new_format));
+                                            let _ =
+                                                events.send(SourceEvent::FormatChanged(new_format));
                                         }
                                         active.store(candidate, Ordering::SeqCst);
                                         generation = candidate;
@@ -405,7 +421,8 @@ fn supervise(
                                         // stopped recording.
                                         drop(new_stream);
                                         warn!(error = %err, "el micrófono elegido no arrancó; sigo con el anterior");
-                                        let _ = request.reply.send(Err(CaptureError::from_cpal(&err)));
+                                        let _ =
+                                            request.reply.send(Err(CaptureError::from_cpal(&err)));
                                     }
                                 }
                             }
@@ -580,7 +597,10 @@ where
             if !is_active(&active, generation) {
                 return;
             }
-            let samples: Vec<f32> = data.iter().map(|s| <f32 as Sample>::from_sample(*s)).collect();
+            let samples: Vec<f32> = data
+                .iter()
+                .map(|s| <f32 as Sample>::from_sample(*s))
+                .collect();
             let _ = events.send(SourceEvent::Samples(samples));
         },
         move |err| {
@@ -594,7 +614,12 @@ where
 mod tests {
     use super::*;
 
-    fn candidate(id: &str, name: &str, kind: DeviceKind, direction: DeviceDirection) -> DeviceCandidate {
+    fn candidate(
+        id: &str,
+        name: &str,
+        kind: DeviceKind,
+        direction: DeviceDirection,
+    ) -> DeviceCandidate {
         DeviceCandidate {
             id: id.into(),
             name: name.into(),

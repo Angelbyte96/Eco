@@ -41,7 +41,11 @@ impl AppPaths {
         // The socket lives directly in the runtime dir (`$XDG_RUNTIME_DIR/eco.sock`),
         // not in a per-app subdirectory, so clients and the instance agree on one path.
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        Ok(Self::from_roots(dirs.data_dir(), dirs.config_dir(), runtime.as_deref()))
+        Ok(Self::from_roots(
+            dirs.data_dir(),
+            dirs.config_dir(),
+            runtime.as_deref(),
+        ))
     }
 
     /// Builds the layout under explicit roots (used by tests and portable setups).
@@ -68,7 +72,8 @@ impl AppPaths {
             config_dir,
         ];
         for dir in dirs.into_iter().flatten() {
-            std::fs::create_dir_all(&dir).map_err(|source| PathsError::Create { path: dir, source })?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|source| PathsError::Create { path: dir, source })?;
         }
         Ok(())
     }
@@ -85,14 +90,21 @@ mod tests {
 
     #[test]
     fn layout_under_roots() {
-        let p = AppPaths::from_roots(Path::new("/d/eco"), Path::new("/c/eco"), Some(Path::new("/run/user/1000")));
+        let p = AppPaths::from_roots(
+            Path::new("/d/eco"),
+            Path::new("/c/eco"),
+            Some(Path::new("/run/user/1000")),
+        );
         assert_eq!(p.models_dir, Path::new("/d/eco/models"));
         assert_eq!(p.recordings_dir, Path::new("/d/eco/recordings"));
         assert_eq!(p.history_db, Path::new("/d/eco/history.sqlite3"));
         assert_eq!(p.settings_file, Path::new("/c/eco/settings.json"));
         assert_eq!(p.serve_log, Path::new("/d/eco/serve.log"));
         assert_eq!(p.socket_path, Path::new("/run/user/1000/eco.sock"));
-        assert_eq!(p.new_recording_path("20261212-231500"), Path::new("/d/eco/recordings/dictado-20261212-231500.wav"));
+        assert_eq!(
+            p.new_recording_path("20261212-231500"),
+            Path::new("/d/eco/recordings/dictado-20261212-231500.wav")
+        );
     }
 
     #[test]

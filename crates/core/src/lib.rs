@@ -13,19 +13,19 @@ pub mod paths;
 pub mod session;
 pub mod settings;
 
+pub use cleanup::{
+    AudioEntry, CleanupMode, CleanupPlan, DeletableAudio, LocalDate, cleanup_plan, format_size,
+};
 pub use driver::{
     DriverCommand, DriverEvent, DriverMode, HistoryItem, MicrophoneInfo, ModelStatus, Snapshot,
 };
 pub use error::UserError;
-pub use mode::Mode;
-pub use paths::AppPaths;
-pub use session::{DictationState, Effect, Input, Notice, Session};
-pub use cleanup::{
-    AudioEntry, CleanupMode, CleanupPlan, DeletableAudio, LocalDate, cleanup_plan, format_size,
-};
 pub use history_cleanup::{
     HistoryCleanup, HistoryCleanupCounts, HistoryCleanupPlan, HistoryEntry, history_cleanup_plan,
 };
+pub use mode::Mode;
+pub use paths::AppPaths;
+pub use session::{DictationState, Effect, Input, Notice, Session};
 pub use settings::{
     Acceleration, AudioRetention, BackendChoice, BackendPlan, HistoryRetention, Language,
     LoadedSettings, Settings, SettingsError, plan_backends,

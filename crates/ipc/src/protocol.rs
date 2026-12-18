@@ -37,7 +37,10 @@ pub enum Reply {
     /// The command was applied; `state` is a stable token such as `recording`.
     Ack { state: String },
     /// Current state plus optional detail (transcript, progress, error text).
-    Status { state: String, detail: Option<String> },
+    Status {
+        state: String,
+        detail: Option<String>,
+    },
     /// The command was rejected; `message` is ready to show the user.
     Error { message: String },
 }
@@ -93,12 +96,20 @@ pub fn decode_request(line: &str) -> Result<Request, ProtocolError> {
 pub fn encode_reply(reply: &Reply) -> String {
     match reply {
         Reply::Ack { state } => format!("{MAGIC}/{PROTOCOL_VERSION} ok {state}\n"),
-        Reply::Status { state, detail: None } => format!("{MAGIC}/{PROTOCOL_VERSION} state {state}\n"),
+        Reply::Status {
+            state,
+            detail: None,
+        } => format!("{MAGIC}/{PROTOCOL_VERSION} state {state}\n"),
         Reply::Status {
             state,
             detail: Some(detail),
-        } => format!("{MAGIC}/{PROTOCOL_VERSION} state {state} {}\n", escape(detail)),
-        Reply::Error { message } => format!("{MAGIC}/{PROTOCOL_VERSION} error {}\n", escape(message)),
+        } => format!(
+            "{MAGIC}/{PROTOCOL_VERSION} state {state} {}\n",
+            escape(detail)
+        ),
+        Reply::Error { message } => {
+            format!("{MAGIC}/{PROTOCOL_VERSION} error {}\n", escape(message))
+        }
     }
 }
 
@@ -222,11 +233,24 @@ mod tests {
     #[test]
     fn replies_round_trip() {
         let replies = [
-            Reply::Ack { state: "recording".into() },
-            Reply::Status { state: "idle".into(), detail: None },
-            Reply::Status { state: "ready".into(), detail: Some("Hola, ¿qué tal?".into()) },
-            Reply::Status { state: "transcribing".into(), detail: Some("45%".into()) },
-            Reply::Error { message: "El modelo no está descargado.".into() },
+            Reply::Ack {
+                state: "recording".into(),
+            },
+            Reply::Status {
+                state: "idle".into(),
+                detail: None,
+            },
+            Reply::Status {
+                state: "ready".into(),
+                detail: Some("Hola, ¿qué tal?".into()),
+            },
+            Reply::Status {
+                state: "transcribing".into(),
+                detail: Some("45%".into()),
+            },
+            Reply::Error {
+                message: "El modelo no está descargado.".into(),
+            },
         ];
         for reply in replies {
             let line = encode_reply(&reply);
@@ -241,7 +265,11 @@ mod tests {
             detail: Some("primera\nsegunda\\tercera\rfinal".into()),
         };
         let line = encode_reply(&reply);
-        assert_eq!(line.matches('\n').count(), 1, "solo el salto final: {line:?}");
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "solo el salto final: {line:?}"
+        );
         assert_eq!(decode_reply(&line), Ok(reply));
     }
 
@@ -250,7 +278,10 @@ mod tests {
         assert_eq!(decode_request(""), Err(ProtocolError::Empty));
         assert_eq!(decode_request("\n"), Err(ProtocolError::Empty));
         assert_eq!(decode_request("toggle\n"), Err(ProtocolError::BadPrefix));
-        assert_eq!(decode_request("otro/1 toggle\n"), Err(ProtocolError::BadPrefix));
+        assert_eq!(
+            decode_request("otro/1 toggle\n"),
+            Err(ProtocolError::BadPrefix)
+        );
         assert_eq!(
             decode_request("eco-ipc/2 toggle\n"),
             Err(ProtocolError::UnsupportedVersion("2".into()))
@@ -268,14 +299,26 @@ mod tests {
 
     #[test]
     fn rejects_malformed_replies() {
-        assert_eq!(decode_reply("eco-ipc/1 ok\n"), Err(ProtocolError::MissingArgument));
+        assert_eq!(
+            decode_reply("eco-ipc/1 ok\n"),
+            Err(ProtocolError::MissingArgument)
+        );
         assert_eq!(
             decode_reply("eco-ipc/1 ok recording extra\n"),
             Err(ProtocolError::ExtraArguments)
         );
-        assert_eq!(decode_reply("eco-ipc/1 state\n"), Err(ProtocolError::MissingArgument));
-        assert_eq!(decode_reply("eco-ipc/1 error\n"), Err(ProtocolError::MissingArgument));
-        assert_eq!(decode_reply("eco-ipc/1 error fin\\x\n"), Err(ProtocolError::BadEscape));
+        assert_eq!(
+            decode_reply("eco-ipc/1 state\n"),
+            Err(ProtocolError::MissingArgument)
+        );
+        assert_eq!(
+            decode_reply("eco-ipc/1 error\n"),
+            Err(ProtocolError::MissingArgument)
+        );
+        assert_eq!(
+            decode_reply("eco-ipc/1 error fin\\x\n"),
+            Err(ProtocolError::BadEscape)
+        );
         assert_eq!(
             decode_reply("eco-ipc/1 hmm x\n"),
             Err(ProtocolError::UnknownReply("hmm".into()))

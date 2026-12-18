@@ -125,14 +125,15 @@ pub fn cleanup_plan(
         if !seen.insert(entry.path.clone()) {
             continue;
         }
-        let all_rows_eligible = entries
-            .iter()
-            .filter(|other| other.path == entry.path)
-            .all(|other| {
-                other.has_text
-                    && !in_progress.is_some_and(|path| other.path.as_path() == path)
-                    && cutoff.is_none_or(|cutoff| other.date.days_since_epoch() <= cutoff)
-            });
+        let all_rows_eligible =
+            entries
+                .iter()
+                .filter(|other| other.path == entry.path)
+                .all(|other| {
+                    other.has_text
+                        && !in_progress.is_some_and(|path| other.path.as_path() == path)
+                        && cutoff.is_none_or(|cutoff| other.date.days_since_epoch() <= cutoff)
+                });
         if all_rows_eligible {
             audios.push(DeletableAudio {
                 id: entry.id,

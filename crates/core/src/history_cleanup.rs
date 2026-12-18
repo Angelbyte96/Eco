@@ -271,11 +271,9 @@ mod tests {
             entry(2, Some(date(2020, 1, 1)), "/rec/en-curso.wav"),
         ];
         let in_progress = PathBuf::from("/rec/en-curso.wav");
-        for cleanup in [
-            HistoryCleanup::OlderThanDays(1),
-            HistoryCleanup::Everything,
-        ] {
-            let plan = history_cleanup_plan(&entries, today(), cleanup, Some(in_progress.as_path()));
+        for cleanup in [HistoryCleanup::OlderThanDays(1), HistoryCleanup::Everything] {
+            let plan =
+                history_cleanup_plan(&entries, today(), cleanup, Some(in_progress.as_path()));
             assert_eq!(ids(&plan), vec![1], "{cleanup:?}");
             assert_eq!(audio_paths(&plan), vec![PathBuf::from("/rec/viejo.wav")]);
         }

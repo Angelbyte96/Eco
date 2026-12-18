@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A PR shares one group, so a new push cancels its run in progress. Every other
+# run (pushes to main, manual runs) gets its own group keyed by commit, so none is
+# cancelled or dropped and each merged commit gets a result and saves the cache.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental artifacts only bloat the cache in CI; every run builds from scratch.
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  ubuntu:
+    name: Ubuntu (fmt, clippy, test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Native libraries for cpal (ALSA, and PipeWire through eco-capture's default
+      # `pipewire` feature), gpui (Wayland, X11, fonts) and whisper-rs
+      # (whisper.cpp built with cmake, bindings with libclang).
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libpipewire-0.3-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev
+
+      # Installs the toolchain pinned in rust-toolchain.toml (with clippy and rustfmt).
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Only main writes the cache; PRs reuse it, so branch caches do not evict it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Tests that need a real microphone or downloaded Whisper models are
+      # marked #[ignore] and do not run here.
+      - name: Test
+        run: cargo test --workspace --locked
