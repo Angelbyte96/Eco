@@ -350,7 +350,7 @@ y copiar el texto.
 
 ## Historial, ajustes y notificación
 
-- El historial vive en `~/.local/share/eco/history.sqlite3` (SQLite con tabla `schema_version`). Cada
+- El historial vive en `~/.local/share/eco/history.sqlite3` (SQLite con tabla `schema_version`, legible solo por tu usuario: permisos `0600`). Cada
   dictado guarda fecha, duración, ruta del WAV y el texto; las correcciones del editor se escriben de
   vuelta en la misma entrada (sin duplicarla). La lista muestra lo más reciente primero.
 - Los ajustes viven en `~/.config/eco/settings.json` (JSON). Si el archivo falta se usan los valores
@@ -400,7 +400,7 @@ Probalo a mano, en orden:
 |---|---|
 | Grabaciones | `~/.local/share/eco/recordings/` |
 | Modelos | `~/.local/share/eco/models/` (se descargan; nunca se suben al repo) |
-| Historial | `~/.local/share/eco/history.sqlite3` |
+| Historial | `~/.local/share/eco/history.sqlite3` (permisos `0600`) |
 | Ajustes | `~/.config/eco/settings.json` |
 | Socket IPC | `$XDG_RUNTIME_DIR/eco.sock` (permisos `0600`) |
 | Registro de la instancia lanzada por el atajo | `~/.local/share/eco/serve.log` |
