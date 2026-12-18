@@ -20,7 +20,8 @@ pub mod protocol;
 mod unix;
 
 pub use protocol::{
-    PROTOCOL_VERSION, ProtocolError, Reply, Request, decode_reply, decode_request, encode_reply, encode_request,
+    PROTOCOL_VERSION, ProtocolError, Reply, Request, decode_reply, decode_request, encode_reply,
+    encode_request,
 };
 #[cfg(unix)]
 pub use unix::{Connection, IpcError, Server, ServerHandle, connect, request};

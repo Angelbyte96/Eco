@@ -18,10 +18,17 @@ pub enum DictationState {
     /// Audio is saved; waiting for the background model load ("Cargando modelo…").
     WaitingForModel,
     /// Transcription running on a worker thread.
-    Transcribing { progress: u8 },
+    Transcribing {
+        progress: u8,
+    },
     /// Text available: "Ver transcripción" and "Copiar".
-    Ready { text: String },
-    Error { error: UserError, can_retry: bool },
+    Ready {
+        text: String,
+    },
+    Error {
+        error: UserError,
+        can_retry: bool,
+    },
 }
 
 /// Events coming from the user, the audio pipeline or the transcriber.
@@ -35,7 +42,10 @@ pub enum Input {
     Progress(u8),
     TranscriptionFinished(String),
     /// A failure; `audio_saved` tells whether a recording exists to retry with.
-    Failed { error: UserError, audio_saved: bool },
+    Failed {
+        error: UserError,
+        audio_saved: bool,
+    },
     /// Close the result or the error and go back to idle.
     Dismiss,
     /// Retry transcribing the last saved recording.
@@ -158,7 +168,12 @@ impl Session {
                 self.state = S::Idle;
                 Vec::new()
             }
-            (S::Error { can_retry: true, .. }, Input::Retry) => self.begin_transcription(),
+            (
+                S::Error {
+                    can_retry: true, ..
+                },
+                Input::Retry,
+            ) => self.begin_transcription(),
 
             // Everything else is stale or irrelevant for the current state.
             _ => Vec::new(),
@@ -210,7 +225,12 @@ mod tests {
         // No input other than Toggle (or a failure) ends the recording:
         // there is no silence-driven stop.
         let mut s = loaded_recording();
-        for input in [Input::Progress(50), Input::Dismiss, Input::Retry, Input::DeviceRecovered] {
+        for input in [
+            Input::Progress(50),
+            Input::Dismiss,
+            Input::Retry,
+            Input::DeviceRecovered,
+        ] {
             assert_eq!(s.handle(input), Vec::new());
             assert_eq!(s.state(), &S::Recording);
         }
@@ -234,7 +254,10 @@ mod tests {
             vec![Effect::StopRecording, Effect::EnsureModelLoading]
         );
         assert_eq!(s.state(), &S::WaitingForModel);
-        assert_eq!(s.handle(Input::ModelLoaded), vec![Effect::StartTranscription]);
+        assert_eq!(
+            s.handle(Input::ModelLoaded),
+            vec![Effect::StartTranscription]
+        );
         assert_eq!(s.state(), &S::Transcribing { progress: 0 });
     }
 
@@ -249,7 +272,10 @@ mod tests {
     #[test]
     fn device_loss_and_recovery_keep_session() {
         let mut s = recording();
-        assert_eq!(s.handle(Input::DeviceLost), vec![Effect::Notify(Notice::DeviceLost)]);
+        assert_eq!(
+            s.handle(Input::DeviceLost),
+            vec![Effect::Notify(Notice::DeviceLost)]
+        );
         assert_eq!(s.state(), &S::Reconnecting);
         assert_eq!(
             s.handle(Input::DeviceRecovered),
@@ -295,7 +321,12 @@ mod tests {
             s.handle(Input::TranscriptionFinished("hola".into())),
             vec![Effect::TranscriptionReady]
         );
-        assert_eq!(s.state(), &S::Ready { text: "hola".into() });
+        assert_eq!(
+            s.state(),
+            &S::Ready {
+                text: "hola".into()
+            }
+        );
     }
 
     #[test]
@@ -310,16 +341,34 @@ mod tests {
     #[test]
     fn disk_full_while_recording_stops_and_allows_retry() {
         let mut s = recording();
-        let effects = s.handle(Input::Failed { error: UserError::DiskFull, audio_saved: true });
+        let effects = s.handle(Input::Failed {
+            error: UserError::DiskFull,
+            audio_saved: true,
+        });
         assert_eq!(effects, vec![Effect::StopRecording]);
-        assert_eq!(s.state(), &S::Error { error: UserError::DiskFull, can_retry: true });
+        assert_eq!(
+            s.state(),
+            &S::Error {
+                error: UserError::DiskFull,
+                can_retry: true
+            }
+        );
     }
 
     #[test]
     fn missing_microphone_at_start_cannot_retry() {
         let mut s = recording();
-        s.handle(Input::Failed { error: UserError::NoMicrophone, audio_saved: false });
-        assert_eq!(s.state(), &S::Error { error: UserError::NoMicrophone, can_retry: false });
+        s.handle(Input::Failed {
+            error: UserError::NoMicrophone,
+            audio_saved: false,
+        });
+        assert_eq!(
+            s.state(),
+            &S::Error {
+                error: UserError::NoMicrophone,
+                can_retry: false
+            }
+        );
         assert_eq!(s.handle(Input::Retry), Vec::new());
         assert_eq!(s.handle(Input::Dismiss), Vec::new());
         assert_eq!(s.state(), &S::Idle);
@@ -329,7 +378,10 @@ mod tests {
     fn transcription_failure_can_retry() {
         let mut s = loaded_recording();
         s.handle(Input::Toggle);
-        s.handle(Input::Failed { error: UserError::Transcription("x".into()), audio_saved: true });
+        s.handle(Input::Failed {
+            error: UserError::Transcription("x".into()),
+            audio_saved: true,
+        });
         assert_eq!(s.handle(Input::Retry), vec![Effect::StartTranscription]);
         assert_eq!(s.state(), &S::Transcribing { progress: 0 });
     }
@@ -338,7 +390,10 @@ mod tests {
     fn missing_model_clears_flag_and_retry_reloads() {
         let mut s = loaded_recording();
         s.handle(Input::Toggle);
-        s.handle(Input::Failed { error: UserError::ModelMissing, audio_saved: true });
+        s.handle(Input::Failed {
+            error: UserError::ModelMissing,
+            audio_saved: true,
+        });
         assert!(!s.model_loaded());
         assert_eq!(s.handle(Input::Retry), vec![Effect::EnsureModelLoading]);
         assert_eq!(s.state(), &S::WaitingForModel);

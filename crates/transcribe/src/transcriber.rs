@@ -12,7 +12,8 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 use crate::TranscribeError;
 use crate::vad::{
-    FilterConfig, SileroVad, extract_speech, extracted_len, group_spans, seconds_to_samples, speech_spans,
+    FilterConfig, SileroVad, extract_speech, extracted_len, group_spans, seconds_to_samples,
+    speech_spans,
 };
 
 /// Longest audio handed to a single Whisper call, in seconds.
@@ -30,8 +31,12 @@ pub const CHUNK_SECONDS: f32 = 25.0;
 /// written as "Echo".
 fn initial_prompt(language: Option<&str>) -> &'static str {
     match language {
-        Some("es") => "Hola, ¿cómo estás? Esto es un dictado en Eco, en español, con puntuación correcta.",
-        Some("en") => "Hello, how are you? This is a dictation in Eco, in English, with correct punctuation.",
+        Some("es") => {
+            "Hola, ¿cómo estás? Esto es un dictado en Eco, en español, con puntuación correcta."
+        }
+        Some("en") => {
+            "Hello, how are you? This is a dictation in Eco, in English, with correct punctuation."
+        }
         _ => "Eco: dictado, dictation.",
     }
 }
@@ -82,7 +87,11 @@ pub enum Backend {
 impl Backend {
     /// GPU when compiled with CUDA support, CPU otherwise.
     pub fn preferred() -> Self {
-        if cfg!(feature = "cuda") { Self::Gpu } else { Self::Cpu }
+        if cfg!(feature = "cuda") {
+            Self::Gpu
+        } else {
+            Self::Cpu
+        }
     }
 }
 
@@ -96,7 +105,11 @@ pub struct Transcriber {
 }
 
 impl Transcriber {
-    pub fn load(whisper_model: &Path, vad_model: &Path, backend: Backend) -> Result<Self, TranscribeError> {
+    pub fn load(
+        whisper_model: &Path,
+        vad_model: &Path,
+        backend: Backend,
+    ) -> Result<Self, TranscribeError> {
         for model in [whisper_model, vad_model] {
             if !model.is_file() {
                 return Err(TranscribeError::ModelMissing(model.to_path_buf()));
@@ -107,13 +120,16 @@ impl Transcriber {
         let path = whisper_model
             .to_str()
             .filter(|p| !p.contains('\0'))
-            .ok_or_else(|| TranscribeError::ModelLoad(format!("ruta inválida: {}", whisper_model.display())))?;
+            .ok_or_else(|| {
+                TranscribeError::ModelLoad(format!("ruta inválida: {}", whisper_model.display()))
+            })?;
         let mut params = WhisperContextParameters::default();
         params.use_gpu(backend == Backend::Gpu);
         params.flash_attn(backend == Backend::Gpu);
         let started = Instant::now();
-        let whisper = WhisperContext::new_with_params(path, params)
-            .map_err(|e| TranscribeError::ModelLoad(format!("Whisper ({}): {e}", whisper_model.display())))?;
+        let whisper = WhisperContext::new_with_params(path, params).map_err(|e| {
+            TranscribeError::ModelLoad(format!("Whisper ({}): {e}", whisper_model.display()))
+        })?;
         let vad = SileroVad::load(vad_model, n_threads)?;
         tracing::info!(?backend, elapsed = ?started.elapsed(), "modelos cargados");
         Ok(Self {
@@ -140,8 +156,15 @@ impl Transcriber {
         let segments = self.vad.detect(samples)?;
         let joiner = seconds_to_samples(self.filter.joiner_seconds, WHISPER_SAMPLE_RATE);
         let spans = speech_spans(samples.len(), &segments, WHISPER_SAMPLE_RATE, &self.filter);
-        let chunks = group_spans(&spans, seconds_to_samples(CHUNK_SECONDS, WHISPER_SAMPLE_RATE), joiner);
-        let speech: usize = chunks.iter().map(|chunk| extracted_len(chunk, joiner)).sum();
+        let chunks = group_spans(
+            &spans,
+            seconds_to_samples(CHUNK_SECONDS, WHISPER_SAMPLE_RATE),
+            joiner,
+        );
+        let speech: usize = chunks
+            .iter()
+            .map(|chunk| extracted_len(chunk, joiner))
+            .sum();
         tracing::info!(
             segments = segments.len(),
             chunks = chunks.len(),
@@ -209,7 +232,12 @@ impl Transcriber {
     /// whisper.cpp read garbage and stopped at random with "failed to encode"
     /// (error -6). Cancellation is checked between chunks instead, and
     /// [`CHUNK_SECONDS`] bounds how long one chunk can take.
-    fn chunk_params<'a>(&self, index: usize, language: Option<&'a str>, reporter: &Reporter) -> FullParams<'a, '_> {
+    fn chunk_params<'a>(
+        &self,
+        index: usize,
+        language: Option<&'a str>,
+        reporter: &Reporter,
+    ) -> FullParams<'a, '_> {
         let mut params = FullParams::new(SamplingStrategy::BeamSearch {
             beam_size: 5,
             patience: -1.0,
@@ -246,7 +274,8 @@ impl Reporter {
 /// Overall 0-100 percent for chunk `index` (0-based) at `percent` of its own work.
 fn overall_percent(index: usize, percent: i32, chunks: usize) -> u8 {
     let chunks = u32::try_from(chunks.max(1)).unwrap_or(1);
-    let done = u32::try_from(index).unwrap_or(0).saturating_mul(100) + u32::from(percent.clamp(0, 100) as u8);
+    let done = u32::try_from(index).unwrap_or(0).saturating_mul(100)
+        + u32::from(percent.clamp(0, 100) as u8);
     u8::try_from((done / chunks).min(100)).unwrap_or(100)
 }
 

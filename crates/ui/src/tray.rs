@@ -69,7 +69,6 @@ pub const STOP_LABEL: &str = "Detener";
 const SHOWN: &str = "";
 const HIDDEN: &str = " display=\"none\"";
 
-
 /// What the top bar shows for a dictation state (S2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
@@ -422,7 +421,11 @@ pub fn icon_svg(kind: IconKind, frame: usize) -> String {
     let frame = frame % frame_count(kind);
     // S9/L15: while transcribing the whole microphone sends sound waves to both
     // sides; no other state draws them.
-    let (inner, outer) = if kind == IconKind::Working { WAVE_FRAMES[frame] } else { (false, false) };
+    let (inner, outer) = if kind == IconKind::Working {
+        WAVE_FRAMES[frame]
+    } else {
+        (false, false)
+    };
     let layer = |shown: bool| if shown { SHOWN } else { HIDDEN };
     // R2-002: the layer is the microphone itself (capsule, stand, collar), so it
     // is not named after the wave of the logo it came from.
@@ -801,11 +804,7 @@ impl TrayHandle {
     /// Stops the indicator and waits for its thread («Salir», S5).
     pub fn shutdown(&self) {
         let _ = self.updates.send(TrayUpdate::Stop);
-        let thread = self
-            .thread
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
         if let Some(thread) = thread {
             let _ = thread.join();
         }
@@ -826,8 +825,14 @@ mod tests {
         assert_eq!(next_wait(IconKind::Idle, Duration::ZERO), None);
         assert_eq!(next_wait(IconKind::Recording, Duration::from_secs(9)), None);
         assert_eq!(next_wait(IconKind::Error, Duration::ZERO), None);
-        assert_eq!(next_wait(IconKind::Working, Duration::from_secs(2)), Some(FRAME_INTERVAL));
-        assert_eq!(next_wait(IconKind::Ready, Duration::from_secs(1)), Some(Duration::from_secs(2)));
+        assert_eq!(
+            next_wait(IconKind::Working, Duration::from_secs(2)),
+            Some(FRAME_INTERVAL)
+        );
+        assert_eq!(
+            next_wait(IconKind::Ready, Duration::from_secs(1)),
+            Some(Duration::from_secs(2))
+        );
         assert_eq!(next_wait(IconKind::Ready, READY_HOLD), None);
     }
 
@@ -918,10 +923,7 @@ mod tests {
             shown_kind(IconKind::Ready, Duration::from_millis(2999)),
             IconKind::Ready
         );
-        assert_eq!(
-            shown_kind(IconKind::Ready, READY_HOLD),
-            IconKind::Idle
-        );
+        assert_eq!(shown_kind(IconKind::Ready, READY_HOLD), IconKind::Idle);
         // Only «ready» expires: recording and errors stay on screen.
         assert_eq!(
             shown_kind(IconKind::Recording, Duration::from_secs(60)),
@@ -1018,7 +1020,10 @@ mod tests {
         let argb = render_argb32(svg, 2).expect("render");
         let pixel = &argb[0..4];
         assert!((127..=128).contains(&pixel[0]), "{pixel:?}");
-        assert!(pixel[1] >= 254 && pixel[2] >= 254 && pixel[3] >= 254, "{pixel:?}");
+        assert!(
+            pixel[1] >= 254 && pixel[2] >= 254 && pixel[3] >= 254,
+            "{pixel:?}"
+        );
     }
 
     #[test]
@@ -1092,13 +1097,36 @@ mod tests {
     #[test]
     fn the_check_waits_until_working_was_visible() {
         // S9: a fast transcription still shows the moving icon for WORKING_HOLD.
-        assert!(holds_working(IconKind::Working, IconKind::Ready, Duration::from_millis(200)));
-        assert!(!holds_working(IconKind::Working, IconKind::Ready, WORKING_HOLD));
+        assert!(holds_working(
+            IconKind::Working,
+            IconKind::Ready,
+            Duration::from_millis(200)
+        ));
+        assert!(!holds_working(
+            IconKind::Working,
+            IconKind::Ready,
+            WORKING_HOLD
+        ));
         // Only the check waits: errors and a new recording show at once.
-        assert!(!holds_working(IconKind::Working, IconKind::Error, Duration::ZERO));
-        assert!(!holds_working(IconKind::Working, IconKind::Recording, Duration::ZERO));
-        assert!(!holds_working(IconKind::Idle, IconKind::Ready, Duration::ZERO));
-        assert!(WORKING_HOLD >= FRAME_INTERVAL * 6, "al menos un par de ciclos");
+        assert!(!holds_working(
+            IconKind::Working,
+            IconKind::Error,
+            Duration::ZERO
+        ));
+        assert!(!holds_working(
+            IconKind::Working,
+            IconKind::Recording,
+            Duration::ZERO
+        ));
+        assert!(!holds_working(
+            IconKind::Idle,
+            IconKind::Ready,
+            Duration::ZERO
+        ));
+        assert!(
+            WORKING_HOLD >= FRAME_INTERVAL * 6,
+            "al menos un par de ciclos"
+        );
     }
 
     #[test]
@@ -1119,10 +1147,22 @@ mod tests {
     #[test]
     fn menu_starts_with_the_toggle_for_the_state() {
         assert_eq!(labels(&menu_entries(&DictationState::Idle))[0], "Grabar");
-        assert_eq!(labels(&menu_entries(&DictationState::Recording))[0], "Detener");
-        assert_eq!(labels(&menu_entries(&DictationState::Reconnecting))[0], "Detener");
+        assert_eq!(
+            labels(&menu_entries(&DictationState::Recording))[0],
+            "Detener"
+        );
+        assert_eq!(
+            labels(&menu_entries(&DictationState::Reconnecting))[0],
+            "Detener"
+        );
         assert!(item(&menu_entries(&DictationState::Idle), MenuAction::Toggle).1);
-        assert!(item(&menu_entries(&DictationState::Recording), MenuAction::Toggle).1);
+        assert!(
+            item(
+                &menu_entries(&DictationState::Recording),
+                MenuAction::Toggle
+            )
+            .1
+        );
         // Starting a recording while the model works would only be a notice.
         for state in [
             DictationState::WaitingForModel,
@@ -1303,7 +1343,10 @@ mod tests {
             .map(|(_, frame)| frame)
             .collect();
         assert!(frames.len() > 8, "frames: {frames:?}");
-        assert!(frames.contains(&0) && frames.contains(&3), "frames: {frames:?}");
+        assert!(
+            frames.contains(&0) && frames.contains(&3),
+            "frames: {frames:?}"
+        );
     }
 
     #[test]
@@ -1363,7 +1406,11 @@ mod tests {
             "el icono en movimiento no esperó al silencio de la barra"
         );
         assert_eq!(
-            frames.iter().take(5).map(|(_, frame)| *frame).collect::<Vec<_>>(),
+            frames
+                .iter()
+                .take(5)
+                .map(|(_, frame)| *frame)
+                .collect::<Vec<_>>(),
             vec![0, 1, 2, 3, 0],
             "la actualización de progreso reinició la animación"
         );
@@ -1372,10 +1419,7 @@ mod tests {
         let ready_at = replay.at();
         replay.state(ready("hola"));
         replay.run_for(Duration::from_secs(4));
-        assert_eq!(
-            replay.kind_at(ready_at + QUIET_GAP),
-            Some(IconKind::Ready)
-        );
+        assert_eq!(replay.kind_at(ready_at + QUIET_GAP), Some(IconKind::Ready));
         assert_eq!(
             replay.kind_at(ready_at + Duration::from_secs(4)),
             Some(IconKind::Idle)
@@ -1509,7 +1553,11 @@ mod tests {
             .find(|(_, kind, _)| *kind == IconKind::Ready)
             .map(|(at, _, _)| *at)
             .expect("el check no llegó a la barra");
-        assert_eq!(pushed_at, replay.at(), "el check se empujó en la vigilia tardía");
+        assert_eq!(
+            pushed_at,
+            replay.at(),
+            "el check se empujó en la vigilia tardía"
+        );
         replay.run_for(READY_HOLD - Duration::from_millis(100));
         assert_eq!(
             replay.kind_at(pushed_at + READY_HOLD - Duration::from_millis(100)),
@@ -1556,9 +1604,7 @@ mod tests {
         );
         replay.run_for(QUIET_GAP + Duration::from_millis(200));
         assert_eq!(
-            replay.kind_at(
-                working_at + WORKING_HOLD + QUIET_GAP + Duration::from_millis(100)
-            ),
+            replay.kind_at(working_at + WORKING_HOLD + QUIET_GAP + Duration::from_millis(100)),
             Some(IconKind::Ready)
         );
     }

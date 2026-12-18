@@ -18,10 +18,10 @@ use eco_capture::{
     CaptureError, DeviceChoice, MicSource, Recorder, RecorderEvent, list_input_devices,
 };
 use eco_core::{
-    AppPaths, AudioEntry, BackendChoice, CleanupMode, CleanupPlan, DictationState,
-    DriverCommand, DriverEvent, DriverMode, Effect, HistoryCleanup, HistoryCleanupCounts,
-    HistoryEntry, HistoryItem, HistoryRetention, Input, LocalDate, MicrophoneInfo, ModelStatus,
-    Session, Settings, Snapshot, UserError, cleanup_plan, history_cleanup_plan, plan_backends,
+    AppPaths, AudioEntry, BackendChoice, CleanupMode, CleanupPlan, DictationState, DriverCommand,
+    DriverEvent, DriverMode, Effect, HistoryCleanup, HistoryCleanupCounts, HistoryEntry,
+    HistoryItem, HistoryRetention, Input, LocalDate, MicrophoneInfo, ModelStatus, Session,
+    Settings, Snapshot, UserError, cleanup_plan, history_cleanup_plan, plan_backends,
 };
 use eco_history::{History, NewEntry};
 use eco_ipc::{Reply, Request};
@@ -353,8 +353,9 @@ impl Driver {
                     error = %err,
                     "no se pudo canonicalizar la carpeta de grabaciones"
                 );
-                candidates.problem =
-                    Some(format!("no se pudo revisar la carpeta de grabaciones ({err})"));
+                candidates.problem = Some(format!(
+                    "no se pudo revisar la carpeta de grabaciones ({err})"
+                ));
                 return candidates;
             }
         };
@@ -366,7 +367,11 @@ impl Driver {
             }
         };
         for item in items {
-            if !audio_path_inside_recordings(&self.paths.recordings_dir, &canonical_root, &item.audio_path) {
+            if !audio_path_inside_recordings(
+                &self.paths.recordings_dir,
+                &canonical_root,
+                &item.audio_path,
+            ) {
                 warn!(
                     id = item.id,
                     path = %item.audio_path.display(),
@@ -494,7 +499,9 @@ impl Driver {
             .filter_map(|audio| std::fs::metadata(&audio.path).ok())
             .map(|metadata| metadata.len())
             .sum();
-        let _ = self.events.send(DriverEvent::AudioUsage { deletable_bytes });
+        let _ = self
+            .events
+            .send(DriverEvent::AudioUsage { deletable_bytes });
     }
 
     /// S4/S5/S6: plans a history cleanup and hands the audio files to the
@@ -551,7 +558,9 @@ impl Driver {
             .map(|item| (item.id, item.audio_path.clone()))
             .collect();
         let request = CleanupRequest {
-            plan: CleanupPlan { audios: plan.audios },
+            plan: CleanupPlan {
+                audios: plan.audios,
+            },
             manual: cleanup.is_manual(),
             history_ids: plan.ids,
             history_rows,
@@ -578,12 +587,8 @@ impl Driver {
             })
             .collect();
         let in_progress = self.in_progress_audio().map(Path::to_path_buf);
-        let mut plan = history_cleanup_plan(
-            &entries,
-            local_today(),
-            cleanup,
-            in_progress.as_deref(),
-        );
+        let mut plan =
+            history_cleanup_plan(&entries, local_today(), cleanup, in_progress.as_deref());
         let canonical_root = match self.paths.recordings_dir.canonicalize() {
             Ok(root) => root,
             Err(err) => {
@@ -598,7 +603,9 @@ impl Driver {
                 plan.ids.clear();
                 return (
                     plan,
-                    Some(format!("no se pudo revisar la carpeta de grabaciones ({err})")),
+                    Some(format!(
+                        "no se pudo revisar la carpeta de grabaciones ({err})"
+                    )),
                 );
             }
         };
@@ -764,9 +771,7 @@ impl Driver {
             }
             Err(err) => {
                 warn!(error = %err, "no se pudieron listar los micrófonos");
-                let _ = self
-                    .events
-                    .send(DriverEvent::Notice(err.to_string()));
+                let _ = self.events.send(DriverEvent::Notice(err.to_string()));
             }
         }
     }
@@ -823,10 +828,7 @@ impl Driver {
             return;
         }
         if model_slot(&self.model).is_none()
-            && matches!(
-                self.session.state(),
-                DictationState::Transcribing { .. }
-            )
+            && matches!(self.session.state(), DictationState::Transcribing { .. })
         {
             // Still in use by a transcription worker; retried when it returns.
             return;
@@ -1360,13 +1362,18 @@ fn transcribe_worker(
         return;
     };
     let progress_workers = workers.clone();
-    let result = transcriber.transcribe(&samples, language, &CancelToken::default(), move |progress| {
-        let percent = match progress {
-            Progress::DetectingSpeech => 0,
-            Progress::Transcribing(percent) => percent,
-        };
-        let _ = progress_workers.send(Worker::Input(Input::Progress(percent)));
-    });
+    let result = transcriber.transcribe(
+        &samples,
+        language,
+        &CancelToken::default(),
+        move |progress| {
+            let percent = match progress {
+                Progress::DetectingSpeech => 0,
+                Progress::Transcribing(percent) => percent,
+            };
+            let _ = progress_workers.send(Worker::Input(Input::Progress(percent)));
+        },
+    );
     // Give the model back so the next dictation reuses it.
     *model_slot(&model) = Some(transcriber);
     match result {
@@ -1628,10 +1635,7 @@ mod tests {
         }
 
         fn switch_device(&mut self, choice: DeviceChoice) -> Result<String, CaptureError> {
-            self.switches
-                .lock()
-                .expect("switches")
-                .push(choice);
+            self.switches.lock().expect("switches").push(choice);
             if self.fail_switches {
                 Err(CaptureError::DeviceNotFound("pipewire:roto".into()))
             } else {
@@ -1741,8 +1745,9 @@ mod tests {
         let mut h = Harness::new("recording");
         h.recording(false);
 
-        h.driver
-            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:usb-mic".into())));
+        h.driver.handle_command(DriverCommand::SetMicrophone(Some(
+            "pipewire:usb-mic".into(),
+        )));
 
         assert_eq!(
             h.switch_requested(),
@@ -1762,10 +1767,14 @@ mod tests {
     fn a_microphone_change_while_idle_only_persists_the_setting() {
         let mut h = Harness::new("idle");
 
-        h.driver
-            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:usb-mic".into())));
+        h.driver.handle_command(DriverCommand::SetMicrophone(Some(
+            "pipewire:usb-mic".into(),
+        )));
 
-        assert!(h.switch_requested().is_empty(), "no hay grabación que cambiar");
+        assert!(
+            h.switch_requested().is_empty(),
+            "no hay grabación que cambiar"
+        );
         assert_eq!(h.saved_microphone().as_deref(), Some("pipewire:usb-mic"));
         assert_eq!(h.driver.session.state(), &DictationState::Idle);
         assert!(h.notices().is_empty());
@@ -1805,15 +1814,16 @@ mod tests {
         h.driver.session.handle(Input::DeviceLost);
         assert_eq!(h.driver.session.state(), &DictationState::Reconnecting);
 
-        h.driver
-            .handle_command(DriverCommand::SetMicrophone(Some("pipewire:usb-mic".into())));
+        h.driver.handle_command(DriverCommand::SetMicrophone(Some(
+            "pipewire:usb-mic".into(),
+        )));
 
         assert_eq!(h.driver.session.state(), &DictationState::Recording);
         let notices = h.notices();
         assert!(
-            notices
-                .last()
-                .is_some_and(|notice| notice == "Micrófono cambiado a mic nuevo. La grabación continúa."),
+            notices.last().is_some_and(
+                |notice| notice == "Micrófono cambiado a mic nuevo. La grabación continúa."
+            ),
             "{notices:?}"
         );
         h.finish();
@@ -1954,8 +1964,8 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("eco-cleanup-{}-{name}", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("eco-cleanup-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("carpeta temporal");
             Self { path }
@@ -2019,7 +2029,10 @@ mod tests {
         assert_eq!((deleted, failed, bytes), (2, 1, 1024));
         assert!(!present.exists());
         assert!(!missing.exists());
-        assert!(blocked.exists(), "un audio que no se pudo borrar queda para reintentar");
+        assert!(
+            blocked.exists(),
+            "un audio que no se pudo borrar queda para reintentar"
+        );
     }
 
     #[test]
@@ -2053,13 +2066,21 @@ mod tests {
         std::fs::create_dir(&locked).expect("carpeta");
         let audio = locked.join("audio.wav");
         std::fs::write(&audio, b"wav").expect("audio");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("quitar permisos");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("quitar permisos");
         let plan = CleanupPlan {
-            audios: vec![eco_core::DeletableAudio { id: 1, path: audio.clone() }],
+            audios: vec![eco_core::DeletableAudio {
+                id: 1,
+                path: audio.clone(),
+            }],
         };
         let kept = rows_whose_audio_is_gone(&[(1, audio)], &plan);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("restaurar permisos");
-        assert!(kept.is_empty(), "sin poder revisar el audio, la fila se conserva");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+            .expect("restaurar permisos");
+        assert!(
+            kept.is_empty(),
+            "sin poder revisar el audio, la fila se conserva"
+        );
         h.finish();
     }
 
@@ -2086,7 +2107,11 @@ mod tests {
         let in_progress = h.driver.paths.recordings_dir.join("en-curso.wav");
         let no_text = h.driver.paths.recordings_dir.join("sin-texto.wav");
         for (path, created_at, text) in [
-            (deletable.clone(), "2020-01-01T10:00:00-03:00", "texto viejo"),
+            (
+                deletable.clone(),
+                "2020-01-01T10:00:00-03:00",
+                "texto viejo",
+            ),
             (in_progress.clone(), "2026-12-13T10:00:00-03:00", "en curso"),
             (no_text, "2020-01-01T10:00:00-03:00", ""),
         ] {
@@ -2330,7 +2355,11 @@ mod tests {
         });
 
         let events: Vec<DriverEvent> = h.events.try_iter().collect();
-        assert!(!events.iter().any(|event| matches!(event, DriverEvent::History(_))));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, DriverEvent::History(_)))
+        );
         h.finish();
     }
 
@@ -2381,7 +2410,10 @@ mod tests {
         std::fs::write(&nested, b"wav").expect("audio anidado");
 
         let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
-        for (index, path) in [direct.clone(), through_bridge, nested].into_iter().enumerate() {
+        for (index, path) in [direct.clone(), through_bridge, nested]
+            .into_iter()
+            .enumerate()
+        {
             history
                 .insert(&NewEntry {
                     created_at: format!("2026-12-{:02}T10:00:00-03:00", index + 1),
@@ -2477,9 +2509,15 @@ mod tests {
         h.driver.cleanup = cleanup;
 
         h.driver.cleanup_now(CleanupMode::Automatic);
-        assert!(cleanup_rx.try_recv().is_err(), "la fecha rota protege el audio");
+        assert!(
+            cleanup_rx.try_recv().is_err(),
+            "la fecha rota protege el audio"
+        );
         h.driver.cleanup_now(CleanupMode::Manual);
-        assert!(cleanup_rx.try_recv().is_err(), "la fecha rota protege el audio");
+        assert!(
+            cleanup_rx.try_recv().is_err(),
+            "la fecha rota protege el audio"
+        );
         assert!(shared.exists());
         h.finish();
     }
@@ -2666,7 +2704,10 @@ mod tests {
         h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
 
         let request = cleanup_rx.try_recv().expect("limpieza encolada");
-        assert!(request.manual, "el botón del historial es una acción manual");
+        assert!(
+            request.manual,
+            "el botón del historial es una acción manual"
+        );
         assert_eq!(request.history_ids, vec![old_id]);
         assert_eq!(request.plan.audios.len(), 1);
         assert_eq!(request.plan.audios[0].path, old);
@@ -2711,11 +2752,21 @@ mod tests {
         let mut h = Harness::new("history-delete-preview");
         let recordings = h.driver.paths.recordings_dir.clone();
         let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
-        for (days, name) in [(0, "hoy.wav"), (2, "dos.wav"), (8, "ocho.wav"), (40, "cuarenta.wav")] {
+        for (days, name) in [
+            (0, "hoy.wav"),
+            (2, "dos.wav"),
+            (8, "ocho.wav"),
+            (40, "cuarenta.wav"),
+        ] {
             insert_history(&history, &recordings.join(name), &days_ago(days), name);
         }
         // Una fecha ilegible solo la borra «Todo» (S6).
-        insert_history(&history, &recordings.join("ilegible.wav"), "ayer", "ilegible");
+        insert_history(
+            &history,
+            &recordings.join("ilegible.wav"),
+            "ayer",
+            "ilegible",
+        );
         h.driver.history = Some(history);
 
         h.driver.send_history();
@@ -2797,7 +2848,11 @@ mod tests {
         h.driver.cleanup_history(HistoryCleanup::OlderThanDays(1));
 
         let request = cleanup_rx.try_recv().expect("limpieza encolada");
-        assert_eq!(request.plan.audios.len(), 1, "un audio ya borrado se planifica");
+        assert_eq!(
+            request.plan.audios.len(),
+            1,
+            "un audio ya borrado se planifica"
+        );
         let (deleted, failed, bytes) = delete_planned(&request.plan);
         assert_eq!((deleted, failed, bytes), (1, 0, 0));
         h.driver.handle_cleanup_done(CleanupOutcome {
@@ -2829,7 +2884,10 @@ mod tests {
         let plan = CleanupPlan {
             audios: [(1, &stuck), (2, &gone)]
                 .into_iter()
-                .map(|(id, path)| eco_core::DeletableAudio { id, path: path.clone() })
+                .map(|(id, path)| eco_core::DeletableAudio {
+                    id,
+                    path: path.clone(),
+                })
                 .collect(),
         };
         let rows = vec![(1, stuck.clone()), (2, gone.clone()), (3, outside.clone())];
@@ -2882,7 +2940,8 @@ mod tests {
         std::fs::write(&current, b"wav").expect("audio en curso");
         std::fs::write(&old, b"wav").expect("audio viejo");
         let history = History::open(&h.driver.paths.history_db).expect("abrir historial");
-        let current_id = insert_history(&history, &current, "2020-01-01T10:00:00-03:00", "en curso");
+        let current_id =
+            insert_history(&history, &current, "2020-01-01T10:00:00-03:00", "en curso");
         let old_id = insert_history(&history, &old, "2020-01-01T10:00:00-03:00", "viejo");
         h.driver.history = Some(history);
         h.driver.recording_path = Some(current.clone());
@@ -2994,8 +3053,9 @@ mod tests {
     #[test]
     fn changing_history_retention_persists_it() {
         let mut h = Harness::new("history-retention");
-        h.driver
-            .handle_command(DriverCommand::SetHistoryRetention(HistoryRetention::SevenDays));
+        h.driver.handle_command(DriverCommand::SetHistoryRetention(
+            HistoryRetention::SevenDays,
+        ));
         let saved = Settings::load(&h.driver.paths.settings_file).settings;
         assert_eq!(saved.history_retention, HistoryRetention::SevenDays);
         h.finish();

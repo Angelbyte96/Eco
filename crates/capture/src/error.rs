@@ -38,7 +38,9 @@ impl CaptureError {
 
     pub(crate) fn from_io(err: &std::io::Error) -> Self {
         match err.kind() {
-            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => CaptureError::DiskFull,
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                CaptureError::DiskFull
+            }
             _ => CaptureError::Io(err.to_string()),
         }
     }

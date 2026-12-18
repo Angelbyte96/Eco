@@ -52,7 +52,9 @@ pub const REQUIRED_MODELS: [ModelSpec; 2] = [WHISPER_LARGE_V3_TURBO, SILERO_VAD]
 pub enum ModelError {
     #[error("no se pudo descargar {label}: {reason}")]
     Download { label: &'static str, reason: String },
-    #[error("el archivo descargado de {label} está corrupto (checksum distinto). Volvé a intentar la descarga.")]
+    #[error(
+        "el archivo descargado de {label} está corrupto (checksum distinto). Volvé a intentar la descarga."
+    )]
     ChecksumMismatch { label: &'static str },
     #[error("el archivo descargado de {label} tiene {actual} bytes, se esperaban {expected}")]
     SizeMismatch {
@@ -61,7 +63,10 @@ pub enum ModelError {
         actual: u64,
     },
     #[error("error de archivo en {path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl ModelError {
@@ -106,7 +111,8 @@ pub fn model_path(models_dir: &Path, spec: &ModelSpec) -> PathBuf {
 /// The checksum is verified once at download time; at startup only the size
 /// is checked so opening the app stays instant.
 pub fn is_installed(models_dir: &Path, spec: &ModelSpec) -> bool {
-    std::fs::metadata(model_path(models_dir, spec)).is_ok_and(|m| m.is_file() && m.len() == spec.size)
+    std::fs::metadata(model_path(models_dir, spec))
+        .is_ok_and(|m| m.is_file() && m.len() == spec.size)
 }
 
 /// Downloads `spec` into `models_dir` unless it is already installed.
@@ -155,9 +161,16 @@ pub fn install_from_reader(
         .tempfile_in(dir)
         .map_err(|e| ModelError::io(dir, e))?;
     let part_path = part.path().to_path_buf();
-    write_verified(&mut reader, part.as_file_mut(), &part_path, spec, on_progress)?;
+    write_verified(
+        &mut reader,
+        part.as_file_mut(),
+        &part_path,
+        spec,
+        on_progress,
+    )?;
     // Dropping `part` on any earlier return deletes the temporary file.
-    part.persist(dest).map_err(|e| ModelError::io(dest, e.error))?;
+    part.persist(dest)
+        .map_err(|e| ModelError::io(dest, e.error))?;
     Ok(())
 }
 
@@ -183,7 +196,9 @@ fn write_verified(
         }
         let chunk = &buf[..n];
         hasher.update(chunk);
-        writer.write_all(chunk).map_err(|e| ModelError::io(part, e))?;
+        writer
+            .write_all(chunk)
+            .map_err(|e| ModelError::io(part, e))?;
         downloaded += n as u64;
         // Report roughly every 1 MiB to keep callers cheap.
         if downloaded - last_reported >= 1 << 20 {
@@ -261,7 +276,10 @@ mod tests {
     impl Read for FailingReader {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             if self.sent >= self.ok_bytes {
-                return Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "se cortó la red"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "se cortó la red",
+                ));
             }
             let n = (self.ok_bytes - self.sent).min(buf.len());
             buf[..n].copy_from_slice(&DATA[self.sent..self.sent + n]);
@@ -279,7 +297,11 @@ mod tests {
         install_from_reader(DATA, &dest, &s, &mut |p| last = Some(p)).expect("install");
         assert_eq!(std::fs::read(&dest).expect("read"), DATA);
         assert!(is_installed(dir.path(), &s));
-        assert_eq!(entries(dir.path()), vec!["prueba.bin"], "no temporary file left behind");
+        assert_eq!(
+            entries(dir.path()),
+            vec!["prueba.bin"],
+            "no temporary file left behind"
+        );
         assert_eq!(
             last,
             Some(DownloadProgress {
@@ -306,7 +328,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = spec(DATA_SHA, DATA.len() as u64);
         let dest = model_path(dir.path(), &s);
-        let reader = FailingReader { sent: 0, ok_bytes: 4 };
+        let reader = FailingReader {
+            sent: 0,
+            ok_bytes: 4,
+        };
         let err = install_from_reader(reader, &dest, &s, &mut |_| {}).expect_err("must fail");
         assert!(matches!(err, ModelError::Download { .. }), "{err}");
         assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
@@ -339,7 +364,11 @@ mod tests {
             }
         }
 
-        let first = Interleaved { sent: 0, dest: &dest, spec: s };
+        let first = Interleaved {
+            sent: 0,
+            dest: &dest,
+            spec: s,
+        };
         install_from_reader(first, &dest, &s, &mut |_| {}).expect("first install");
         assert_eq!(std::fs::read(&dest).expect("read"), DATA);
         assert_eq!(entries(dir.path()), vec!["prueba.bin"]);
@@ -352,7 +381,14 @@ mod tests {
         let dest = model_path(dir.path(), &s);
         let err = install_from_reader(DATA, &dest, &s, &mut |_| {}).expect_err("must fail");
         assert!(
-            matches!(err, ModelError::SizeMismatch { expected: 100, actual: 10, .. }),
+            matches!(
+                err,
+                ModelError::SizeMismatch {
+                    expected: 100,
+                    actual: 10,
+                    ..
+                }
+            ),
             "{err}"
         );
         assert!(entries(dir.path()).is_empty(), "{:?}", entries(dir.path()));
@@ -368,7 +404,21 @@ mod tests {
 
     #[test]
     fn progress_fraction_is_clamped() {
-        assert_eq!(DownloadProgress { downloaded: 5, total: 10 }.fraction(), 0.5);
-        assert_eq!(DownloadProgress { downloaded: 1, total: 0 }.fraction(), 0.0);
+        assert_eq!(
+            DownloadProgress {
+                downloaded: 5,
+                total: 10
+            }
+            .fraction(),
+            0.5
+        );
+        assert_eq!(
+            DownloadProgress {
+                downloaded: 1,
+                total: 0
+            }
+            .fraction(),
+            0.0
+        );
     }
 }

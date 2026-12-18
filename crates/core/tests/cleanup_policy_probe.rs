@@ -1,7 +1,9 @@
 // Independent verifier probe (S3/S6/S7): derived from the spec, not from the writer's tests.
 use std::path::{Path, PathBuf};
 
-use eco_core::{AudioEntry, AudioRetention, CleanupMode, CleanupPlan, LocalDate, cleanup_plan, format_size};
+use eco_core::{
+    AudioEntry, AudioRetention, CleanupMode, CleanupPlan, LocalDate, cleanup_plan, format_size,
+};
 
 fn d(year: i32, month: u32, day: u32) -> LocalDate {
     LocalDate { year, month, day }
@@ -34,7 +36,13 @@ fn s3_one_day_deletes_the_12th_and_keeps_the_13th() {
         e(2, d(2026, 12, 12), "texto"),
         e(3, d(2026, 12, 13), "texto"),
     ];
-    let plan = cleanup_plan(&entries, today(), CleanupMode::Automatic, AudioRetention::OneDay, None);
+    let plan = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Automatic,
+        AudioRetention::OneDay,
+        None,
+    );
     assert_eq!(ids(&plan), vec![1, 2]);
 }
 
@@ -46,7 +54,13 @@ fn s3_seven_and_thirty_day_boundaries() {
         e(2, d(2026, 12, 6), "texto"), // today - 7
         e(3, d(2026, 12, 7), "texto"), // today - 6
     ];
-    let seven = cleanup_plan(&entries, today(), CleanupMode::Automatic, AudioRetention::SevenDays, None);
+    let seven = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Automatic,
+        AudioRetention::SevenDays,
+        None,
+    );
     assert_eq!(ids(&seven), vec![1, 2]);
 
     let entries = vec![
@@ -54,7 +68,13 @@ fn s3_seven_and_thirty_day_boundaries() {
         e(2, d(2026, 11, 13), "texto"), // today - 30
         e(3, d(2026, 11, 14), "texto"), // today - 29
     ];
-    let thirty = cleanup_plan(&entries, today(), CleanupMode::Automatic, AudioRetention::ThirtyDays, None);
+    let thirty = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Automatic,
+        AudioRetention::ThirtyDays,
+        None,
+    );
     assert_eq!(ids(&thirty), vec![1, 2]);
 }
 
@@ -62,10 +82,22 @@ fn s3_seven_and_thirty_day_boundaries() {
 #[test]
 fn s3_never_deletes_nothing_automatically() {
     let entries = vec![e(1, d(1999, 1, 1), "texto"), e(2, d(2026, 12, 12), "texto")];
-    let none = cleanup_plan(&entries, today(), CleanupMode::Automatic, AudioRetention::Never, None);
+    let none = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Automatic,
+        AudioRetention::Never,
+        None,
+    );
     assert_eq!(ids(&none), Vec::<i64>::new());
     // S6: the manual button still deletes both, regardless of age and setting.
-    let manual = cleanup_plan(&entries, today(), CleanupMode::Manual, AudioRetention::Never, None);
+    let manual = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Manual,
+        AudioRetention::Never,
+        None,
+    );
     assert_eq!(ids(&manual), vec![1, 2]);
 }
 
@@ -73,11 +105,23 @@ fn s3_never_deletes_nothing_automatically() {
 #[test]
 fn s3_year_and_leap_day_boundaries() {
     let entries = vec![e(1, d(2025, 12, 31), "texto"), e(2, d(2026, 1, 1), "texto")];
-    let plan = cleanup_plan(&entries, d(2026, 1, 1), CleanupMode::Automatic, AudioRetention::OneDay, None);
+    let plan = cleanup_plan(
+        &entries,
+        d(2026, 1, 1),
+        CleanupMode::Automatic,
+        AudioRetention::OneDay,
+        None,
+    );
     assert_eq!(ids(&plan), vec![1]);
 
     let entries = vec![e(1, d(2028, 2, 29), "texto"), e(2, d(2028, 3, 1), "texto")];
-    let plan = cleanup_plan(&entries, d(2028, 3, 1), CleanupMode::Automatic, AudioRetention::OneDay, None);
+    let plan = cleanup_plan(
+        &entries,
+        d(2028, 3, 1),
+        CleanupMode::Automatic,
+        AudioRetention::OneDay,
+        None,
+    );
     assert_eq!(ids(&plan), vec![1]);
 }
 
@@ -101,9 +145,21 @@ fn s7_entries_without_text_are_never_planned() {
         e(3, d(2020, 1, 1), "\t\n "),
         e(4, d(2020, 1, 1), "texto"),
     ];
-    let auto = cleanup_plan(&entries, today(), CleanupMode::Automatic, AudioRetention::OneDay, None);
+    let auto = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Automatic,
+        AudioRetention::OneDay,
+        None,
+    );
     assert_eq!(ids(&auto), vec![4]);
-    let manual = cleanup_plan(&entries, today(), CleanupMode::Manual, AudioRetention::OneDay, None);
+    let manual = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Manual,
+        AudioRetention::OneDay,
+        None,
+    );
     assert_eq!(ids(&manual), vec![4]);
 }
 
@@ -116,13 +172,31 @@ fn s7_the_in_progress_path_is_never_planned() {
         e(2, d(2026, 12, 12), "en curso"),
     ];
     let busy: PathBuf = entries[1].path.clone();
-    let auto = cleanup_plan(&entries, today(), CleanupMode::Automatic, AudioRetention::OneDay, Some(busy.as_path()));
+    let auto = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Automatic,
+        AudioRetention::OneDay,
+        Some(busy.as_path()),
+    );
     assert_eq!(ids(&auto), vec![1]);
-    let manual = cleanup_plan(&entries, today(), CleanupMode::Manual, AudioRetention::OneDay, Some(busy.as_path()));
+    let manual = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Manual,
+        AudioRetention::OneDay,
+        Some(busy.as_path()),
+    );
     assert_eq!(ids(&manual), vec![1]);
     // A different in-progress path does not hide deletable entries.
     let other = Path::new("/rec/otro.wav");
-    let manual = cleanup_plan(&entries, today(), CleanupMode::Manual, AudioRetention::OneDay, Some(other));
+    let manual = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Manual,
+        AudioRetention::OneDay,
+        Some(other),
+    );
     assert_eq!(ids(&manual), vec![1, 2]);
 }
 
@@ -130,8 +204,17 @@ fn s7_the_in_progress_path_is_never_planned() {
 // on its own (the policy never scans recordings/).
 #[test]
 fn s7_plan_paths_come_only_from_history() {
-    let entries = vec![e(1, d(2026, 12, 12), "texto"), e(2, d(2026, 12, 13), "texto")];
-    let plan = cleanup_plan(&entries, today(), CleanupMode::Manual, AudioRetention::OneDay, None);
+    let entries = vec![
+        e(1, d(2026, 12, 12), "texto"),
+        e(2, d(2026, 12, 13), "texto"),
+    ];
+    let plan = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Manual,
+        AudioRetention::OneDay,
+        None,
+    );
     let mut planned: Vec<PathBuf> = plan.audios.iter().map(|a| a.path.clone()).collect();
     planned.sort();
     let mut expected: Vec<PathBuf> = entries.iter().map(|x| x.path.clone()).collect();
@@ -143,7 +226,13 @@ fn s7_plan_paths_come_only_from_history() {
 #[test]
 fn s6_manual_deletes_today_and_old_and_size_is_spanish() {
     let entries = vec![e(1, d(2026, 12, 13), "hoy"), e(2, d(2020, 1, 1), "viejo")];
-    let plan = cleanup_plan(&entries, today(), CleanupMode::Manual, AudioRetention::OneDay, None);
+    let plan = cleanup_plan(
+        &entries,
+        today(),
+        CleanupMode::Manual,
+        AudioRetention::OneDay,
+        None,
+    );
     assert_eq!(ids(&plan), vec![1, 2]);
     assert_eq!(format_size(381_000_000), "381 MB");
     assert_eq!(format_size(0), "0 B");

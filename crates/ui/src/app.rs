@@ -13,10 +13,11 @@ use eco_core::{DictationState, DriverCommand, DriverEvent};
 use flume::{Receiver, Sender};
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Rgba, Task, Window, WindowBounds, WindowHandle, WindowOptions, WrappedLine, canvas, div,
-    fill, img, linear_color_stop, linear_gradient, point, px, relative, rgb, rgba, size, svg,
+    Animation, AnimationExt, AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Rgba, Task, Window, WindowBounds, WindowHandle,
+    WindowOptions, WrappedLine, canvas, div, fill, img, linear_color_stop, linear_gradient, point,
+    px, relative, rgb, rgba, size, svg,
 };
 
 use tracing::{error, info, warn};
@@ -26,9 +27,9 @@ use crate::platform::{Clipboard, Notifier, clipboard, notifier};
 use crate::presenter::{
     Action, DeleteModalClick, HistoryDeleteRange, METER_BARS, Presentation, SettingsControl,
     SettingsGroup, SettingsRow, SettingsValue, Tab, Tone, UiSection, UiState, delete_modal_click,
-    delete_modal_view, dropdown_after_press,
-    format_history_date, format_mmss, history_copy_confirmed, history_view, meter_bars,
-    modal_text_to_save, present, settings_chips, settings_view,
+    delete_modal_view, dropdown_after_press, format_history_date, format_mmss,
+    history_copy_confirmed, history_view, meter_bars, modal_text_to_save, present, settings_chips,
+    settings_view,
 };
 use crate::tray::{TrayHandle, UiCommand};
 
@@ -377,7 +378,10 @@ impl DictationView {
             mic_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, MIC_SVG.to_vec())),
             logo_icon: Arc::new(Image::from_bytes(ImageFormat::Svg, LOGO_SVG.to_vec())),
             check_dark: Arc::new(Image::from_bytes(ImageFormat::Svg, CHECK_DARK_SVG.to_vec())),
-            check_accent: Arc::new(Image::from_bytes(ImageFormat::Svg, CHECK_ACCENT_SVG.to_vec())),
+            check_accent: Arc::new(Image::from_bytes(
+                ImageFormat::Svg,
+                CHECK_ACCENT_SVG.to_vec(),
+            )),
             _events: task,
         }
     }
@@ -572,7 +576,9 @@ impl DictationView {
         let command = match value {
             SettingsValue::AutoCopy(enabled) => DriverCommand::SetAutoCopy(enabled),
             SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
-            SettingsValue::Acceleration(acceleration) => DriverCommand::SetAcceleration(acceleration),
+            SettingsValue::Acceleration(acceleration) => {
+                DriverCommand::SetAcceleration(acceleration)
+            }
             SettingsValue::Language(language) => DriverCommand::SetLanguage(language),
             SettingsValue::Retention(retention) => DriverCommand::SetRetention(retention),
             SettingsValue::HistoryRetention(retention) => {
@@ -704,16 +710,11 @@ impl DictationView {
             .items_center()
             .gap(px(8.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Dictado"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(palette::muted())
-                    .child(format!(
-                        "· {} · {}",
-                        format_history_date(&item.created_at),
-                        format_mmss(item.duration)
-                    )),
-            );
+            .child(div().text_sm().text_color(palette::muted()).child(format!(
+                "· {} · {}",
+                format_history_date(&item.created_at),
+                format_mmss(item.duration)
+            )));
         if item.edited || text_changed {
             title = title.child(edited_mark());
         }
@@ -784,7 +785,11 @@ impl DictationView {
 
     /// S10: the «Borrar historial…» modal. The ranges only choose; the confirm
     /// button names the count and is the only click that deletes anything.
-    fn delete_modal_overlay(&self, selected: HistoryDeleteRange, cx: &mut Context<Self>) -> AnyElement {
+    fn delete_modal_overlay(
+        &self,
+        selected: HistoryDeleteRange,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = delete_modal_view(selected, &self.state.cleanup_counts);
         let mut ranges = div().flex().flex_col().gap(px(2.)).mt(px(12.));
         for choice in view.ranges {
@@ -882,7 +887,11 @@ impl DictationView {
             .px(px(18.))
             .py(px(16.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(view.title.clone()))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(view.title.clone()),
+            )
             .child(
                 div()
                     .text_sm()
@@ -1290,10 +1299,7 @@ impl TitleBarIcon {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum IconShape {
     /// A straight segment.
-    Line {
-        from: (f32, f32),
-        to: (f32, f32),
-    },
+    Line { from: (f32, f32), to: (f32, f32) },
     /// A square outline.
     Square { origin: (f32, f32), side: f32 },
 }
@@ -1336,7 +1342,12 @@ impl DictationView {
     /// Linux), so this strip is the window's only chrome: the brand on the
     /// left, the tabs in the centre and minimize, maximize/restore and close on
     /// the right.
-    fn top_bar(&self, view: &Presentation, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn top_bar(
+        &self,
+        view: &Presentation,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let maximized = window.is_maximized();
         let mut controls = div().flex().flex_row().items_center().gap(px(2.));
         for button in TitleBarButton::ALL {
@@ -1363,7 +1374,12 @@ impl DictationView {
             .gap(px(9.))
             .child(img(self.logo_icon.clone()).size(px(22.)))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Eco"))
-            .child(div().text_xs().text_color(palette::dim()).child("dictado local"));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(palette::dim())
+                    .child("dictado local"),
+            );
         div()
             .id("barra-superior")
             .flex_none()
@@ -1395,13 +1411,25 @@ impl DictationView {
             })
             .child(brand)
             .child(tabs)
-            .child(div().flex_1().flex().flex_row().justify_end().child(controls))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(controls),
+            )
     }
 
     /// Rediseño S2: one tab of the bar. The press stops here so it never drags
     /// the window; «Historial» and «Ajustes» look dim and do nothing while a
     /// dictation is in progress.
-    fn tab_button(&self, tab: Tab, view: &Presentation, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_button(
+        &self,
+        tab: Tab,
+        view: &Presentation,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected = view.tab == tab;
         let enabled = view.tabs_enabled || tab == Tab::Dictation;
         let element = div()
@@ -1431,7 +1459,9 @@ impl DictationView {
                 .hover(|style| style.bg(rgba(0xffffff0d)).text_color(palette::text()))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| this.select_tab(tab, cx)),
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.select_tab(tab, cx)
+                    }),
                 )
         } else {
             element
@@ -1479,7 +1509,11 @@ impl DictationView {
                 svg()
                     .data(icon.as_bytes())
                     .size(px(TitleBarIcon::BOX))
-                    .text_color(if hovered { hover_text } else { palette::muted() }),
+                    .text_color(if hovered {
+                        hover_text
+                    } else {
+                        palette::muted()
+                    }),
             );
         match button {
             TitleBarButton::Minimize => {
@@ -1517,7 +1551,12 @@ impl DictationView {
             column = column.child(self.model_box(view));
         }
         if let Some(message) = &view.message {
-            column = column.child(div().text_sm().text_color(palette::muted()).child(message.clone()));
+            column = column.child(
+                div()
+                    .text_sm()
+                    .text_color(palette::muted())
+                    .child(message.clone()),
+            );
         }
         column = column.child(self.hero(view, cx));
         if view.transcript_visible {
@@ -1557,7 +1596,12 @@ impl DictationView {
             )),
         };
 
-        let mut others = div().flex().flex_row().flex_wrap().justify_center().gap(px(8.));
+        let mut others = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.));
         for action in &view.actions {
             let (label, kind) = match action {
                 Action::Retry => ("Reintentar", ButtonKind::Neutral),
@@ -1576,7 +1620,12 @@ impl DictationView {
             ));
         }
 
-        let mut chips = div().flex().flex_row().flex_wrap().justify_center().gap(px(6.));
+        let mut chips = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(6.));
         for chip in settings_chips(&self.state.settings, self.cuda) {
             chips = chips.child(
                 div()
@@ -1618,13 +1667,14 @@ impl DictationView {
                             .text_size(px(30.))
                             .font_family("monospace")
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(view.timer.clone().unwrap_or_else(|| format_mmss(self.state.elapsed))),
+                            .child(
+                                view.timer
+                                    .clone()
+                                    .unwrap_or_else(|| format_mmss(self.state.elapsed)),
+                            ),
                     )
                     .children(view.timer_caption.clone().map(|caption| {
-                        div()
-                            .text_xs()
-                            .text_color(palette::muted())
-                            .child(caption)
+                        div().text_xs().text_color(palette::muted()).child(caption)
                     })),
             )
             .child(activity)
@@ -1675,13 +1725,19 @@ impl DictationView {
                     .child(img(self.mic_icon.clone()).size(px(44.))),
             );
         if available {
-            let action = if recording { Action::Stop } else { Action::Grab };
+            let action = if recording {
+                Action::Stop
+            } else {
+                Action::Grab
+            };
             element
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.92))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| this.perform(action, cx)),
+                    cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
+                        this.perform(action, cx)
+                    }),
                 )
         } else {
             element.opacity(0.6)
@@ -1769,7 +1825,11 @@ impl DictationView {
                     .justify_between()
                     .gap(px(12.))
                     .mb(px(10.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Transcripción"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Transcripción"),
+                    )
                     .child(
                         div()
                             .text_sm()
@@ -1806,7 +1866,12 @@ impl DictationView {
             .items_baseline()
             .gap(px(6.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Historial"))
-            .child(div().text_sm().text_color(palette::muted()).child("· más reciente primero"));
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(palette::muted())
+                    .child("· más reciente primero"),
+            );
         let mut header = div()
             .flex()
             .flex_row()
@@ -1954,13 +2019,12 @@ impl DictationView {
                     .child(group.title().to_uppercase()),
             );
             if group == SettingsGroup::Dictation && view.microphone_missing {
-                card = card.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xf5d36b))
-                        .py(px(6.))
-                        .child("El micrófono elegido no está conectado; se usará el del sistema."),
-                );
+                card =
+                    card.child(
+                        div().text_sm().text_color(rgb(0xf5d36b)).py(px(6.)).child(
+                            "El micrófono elegido no está conectado; se usará el del sistema.",
+                        ),
+                    );
             }
             for (position, (row_index, row)) in rows.into_iter().enumerate() {
                 card = card.child(self.settings_row(row_index, row, position > 0, cx));
@@ -1977,7 +2041,12 @@ impl DictationView {
                         .pt(px(12.))
                         .border_t_1()
                         .border_color(palette::line())
-                        .child(div().text_sm().text_color(palette::muted()).child(view.audio_size.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(palette::muted())
+                                .child(view.audio_size.clone()),
+                        )
                         .child(button(
                             "borrar-audios".to_string(),
                             "Borrar audios ahora".to_string(),
@@ -2004,7 +2073,8 @@ impl DictationView {
         separated: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = row.control == SettingsControl::Dropdown && self.open_dropdown == Some(row_index);
+        let open =
+            row.control == SettingsControl::Dropdown && self.open_dropdown == Some(row_index);
         let control = match row.control {
             SettingsControl::Switch => self.switch_control(row_index, row, cx),
             SettingsControl::Dropdown => self.dropdown_field(row_index, row, open, cx),
@@ -2017,7 +2087,11 @@ impl DictationView {
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .child(div().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(row.label.clone()),
+            )
             .child(control);
         let mut element = div()
             .flex()
@@ -2055,10 +2129,11 @@ impl DictationView {
             .choices
             .iter()
             .any(|choice| choice.selected && choice.value == SettingsValue::AutoCopy(true));
-        let knob = div()
-            .size(px(18.))
-            .rounded_full()
-            .bg(if on { palette::on_accent() } else { rgb(0xcfd4d9) });
+        let knob = div().size(px(18.)).rounded_full().bg(if on {
+            palette::on_accent()
+        } else {
+            rgb(0xcfd4d9)
+        });
         let switch = div()
             .id(format!("ajuste-{row_index}-interruptor"))
             .flex_none()
@@ -2187,12 +2262,11 @@ impl DictationView {
                 }),
             )
             .child(div().child(row.value.clone()))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(palette::muted())
-                    .child(if open { "▴" } else { "▾" }),
-            )
+            .child(div().text_xs().text_color(palette::muted()).child(if open {
+                "▴"
+            } else {
+                "▾"
+            }))
             .child(
                 // Records the field's box for the outside-press check; it draws
                 // nothing and takes no room.
@@ -2621,7 +2695,10 @@ mod tests {
                 TitleBarButton::Close
             ]
         );
-        let ids: Vec<&str> = TitleBarButton::ALL.iter().map(|button| button.id()).collect();
+        let ids: Vec<&str> = TitleBarButton::ALL
+            .iter()
+            .map(|button| button.id())
+            .collect();
         assert_eq!(ids, ["barra-minimizar", "barra-maximizar", "barra-cerrar"]);
     }
 
@@ -2652,7 +2729,10 @@ mod tests {
                 )),
                 "{icon:?}: {svg}"
             );
-            assert!(!svg.contains("<text"), "{icon:?}: un glifo de fuente no es una forma");
+            assert!(
+                !svg.contains("<text"),
+                "{icon:?}: un glifo de fuente no es una forma"
+            );
         }
         let svgs: Vec<String> = TitleBarIcon::ALL.iter().map(|icon| icon.svg()).collect();
         for (index, svg) in svgs.iter().enumerate() {

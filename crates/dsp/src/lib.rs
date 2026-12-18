@@ -190,7 +190,8 @@ impl StreamResampler {
 
     fn process_chunk(&mut self, chunk: &[f32], out: &mut Vec<f32>) -> Result<(), DspError> {
         let frames_in = chunk.len() / self.channels;
-        let input = InterleavedSlice::new(chunk, self.channels, frames_in).map_err(resampler_error)?;
+        let input =
+            InterleavedSlice::new(chunk, self.channels, frames_in).map_err(resampler_error)?;
         let max_out = self.resampler.output_frames_max();
         let mut output = InterleavedOwned::<f32>::new(0.0, self.channels, max_out);
         let (_, produced) = self
@@ -258,14 +259,21 @@ mod tests {
 
     #[test]
     fn remap_upmixes_mono_to_stereo() {
-        assert_eq!(remap_channels(&[0.25, -0.5], 1, 2), vec![0.25, 0.25, -0.5, -0.5]);
+        assert_eq!(
+            remap_channels(&[0.25, -0.5], 1, 2),
+            vec![0.25, 0.25, -0.5, -0.5]
+        );
     }
 
     #[test]
     fn resample_48k_to_16k_keeps_duration_and_pitch() {
         let input = sine(440.0, 48_000, 1.0);
         let out = resample_mono(&input, 48_000, 16_000).expect("resample");
-        assert!((out.len() as i64 - 16_000).abs() <= 2, "len = {}", out.len());
+        assert!(
+            (out.len() as i64 - 16_000).abs() <= 2,
+            "len = {}",
+            out.len()
+        );
         // A 440 Hz sine crosses zero ~880 times per second at any rate.
         let crossings = zero_crossings(&out);
         assert!((870..=890).contains(&crossings), "crossings = {crossings}");
@@ -274,7 +282,10 @@ mod tests {
     #[test]
     fn resample_same_rate_is_identity() {
         let input = sine(100.0, 16_000, 0.1);
-        assert_eq!(resample_mono(&input, 16_000, 16_000).expect("resample"), input);
+        assert_eq!(
+            resample_mono(&input, 16_000, 16_000).expect("resample"),
+            input
+        );
     }
 
     #[test]

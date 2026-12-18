@@ -40,8 +40,12 @@ fn switching_microphones_live_keeps_one_recording() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("live-switch.wav");
     let (tx, rx) = flume::unbounded();
-    let mut recorder = Recorder::start(Box::new(MicSource::new(DeviceChoice::SystemDefault)), &path, tx)
-        .expect("abrir el micrófono predeterminado");
+    let mut recorder = Recorder::start(
+        Box::new(MicSource::new(DeviceChoice::SystemDefault)),
+        &path,
+        tx,
+    )
+    .expect("abrir el micrófono predeterminado");
     let first = recorder.device_name();
     eprintln!("grabando con «{first}» a {:?}", recorder.format());
     sleep(Duration::from_secs(1));
@@ -82,7 +86,10 @@ fn switching_microphones_live_keeps_one_recording() {
         summary.reconnections,
         size
     );
-    assert_eq!(summary.error, None, "no se pierde audio al cambiar de dispositivo");
+    assert_eq!(
+        summary.error, None,
+        "no se pierde audio al cambiar de dispositivo"
+    );
     assert!(
         summary.duration >= Duration::from_millis(3_000),
         "se grabaron {:?}, se esperaba al menos 3 s de audio continuo",
@@ -93,10 +100,17 @@ fn switching_microphones_live_keeps_one_recording() {
     let spec = hound::WavReader::open(&path)
         .expect("leer la cabecera del WAV grabado")
         .spec();
-    assert_eq!(spec.channels, 1, "un solo archivo mono, aunque cambie el micrófono");
+    assert_eq!(
+        spec.channels, 1,
+        "un solo archivo mono, aunque cambie el micrófono"
+    );
     assert_eq!(spec.sample_rate, 16_000, "el archivo es de 16 kHz");
     assert_eq!(spec.bits_per_sample, 16, "el archivo es de 16 bits");
-    assert_eq!(spec.sample_format, hound::SampleFormat::Int, "el archivo es PCM entero");
+    assert_eq!(
+        spec.sample_format,
+        hound::SampleFormat::Int,
+        "el archivo es PCM entero"
+    );
     assert_eq!(
         summary.duration,
         Duration::from_secs_f64(written as f64 / 16_000.0),
@@ -104,7 +118,9 @@ fn switching_microphones_live_keeps_one_recording() {
     );
     let events: Vec<RecorderEvent> = rx.drain().collect();
     assert!(
-        events.iter().all(|event| !matches!(event, RecorderEvent::Failed(_))),
+        events
+            .iter()
+            .all(|event| !matches!(event, RecorderEvent::Failed(_))),
         "{events:?}"
     );
 }
