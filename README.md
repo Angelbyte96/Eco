@@ -64,9 +64,15 @@ gpui 0.3.0 usa APIs de la biblioteca estándar que todavía no están en 1.99, p
 
 ```bash
 cargo build
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+Estos mismos tres chequeos (formato, clippy y tests) corren en GitHub Actions en cada PR y en cada push a
+`main`, sobre Ubuntu 24.04 (`.github/workflows/ci.yml`). Los tests que necesitan un micrófono real o los
+modelos de Whisper descargados están marcados con `#[ignore]` y no corren ahí. La feature `cuda` tampoco se
+prueba en CI: los runners no tienen GPU.
 
 Con GPU NVIDIA (necesita `nvcc`; el VAD sigue en CPU):
 
