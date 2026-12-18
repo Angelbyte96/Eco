@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A new push to the same PR cancels the run that is still in progress. Runs on
-# main always finish, so every merged commit gets a result and saves the cache.
+# A PR shares one group, so a new push cancels its run in progress. Every other
+# run (pushes to main, manual runs) gets its own group keyed by commit, so none is
+# cancelled or dropped and each merged commit gets a result and saves the cache.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
