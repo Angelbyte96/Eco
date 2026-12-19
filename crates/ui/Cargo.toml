@@ -38,6 +38,13 @@ tray-icon = { version = "0.28", default-features = false }
 # a Win32 message loop on the thread that creates the manager, which GPUI
 # already pumps on the main thread; see `hotkey::windows`.
 global-hotkey = "0.9"
+# «Iniciar con Windows» (S11): safe API over the `HKCU\...\Run` value, so the
+# switch needs no `unsafe` (the workspace forbids it); see `autostart::windows`.
+winreg = "0.56"
+
+[dev-dependencies]
+# A scratch folder for the autostart tests (S11).
+tempfile.workspace = true
 
 [lints]
 workspace = true

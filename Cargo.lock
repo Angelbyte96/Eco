@@ -1685,9 +1685,11 @@ dependencies = [
  "ksni",
  "notify-rust",
  "resvg",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "tray-icon",
+ "winreg",
 ]
 
 [[package]]
