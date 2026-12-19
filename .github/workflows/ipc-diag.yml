@@ -1,0 +1,31 @@
+# TEMPORARY: diagnoses the Windows IPC test hang; removed before delivery.
+name: IPC diag (Windows)
+
+on:
+  push:
+    branches: [feat/windows-port]
+    paths: ["crates/ipc/**", ".github/workflows/ipc-diag.yml"]
+
+jobs:
+  diag:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ipc-diag
+      - name: Build ipc tests
+        run: cargo test -p eco-ipc --locked --no-run
+      - name: Diag sequence
+        timeout-minutes: 4
+        run: cargo test -p eco-ipc --locked --test diag -- --nocapture
+      - name: Socket tests one at a time, 5 rounds
+        timeout-minutes: 8
+        shell: bash
+        run: for i in 1 2 3 4 5; do echo "== round $i"; cargo test -p eco-ipc --locked --test socket -- --test-threads=1 2>&1 | grep -E "^test |test result|running for"; done
+      - name: Socket tests in parallel, 5 rounds
+        timeout-minutes: 8
+        shell: bash
+        run: for i in 1 2 3 4 5; do echo "== round $i"; cargo test -p eco-ipc --locked --test socket 2>&1 | grep -E "^test |test result|running for"; done
