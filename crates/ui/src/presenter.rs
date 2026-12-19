@@ -12,7 +12,7 @@ use eco_core::{
     format_size,
 };
 
-use crate::autostart::Autostart;
+use crate::autostart::{Autostart, MISSING_NOTICE, MISSING_STORED_NOTICE, STALE_NOTICE};
 use crate::hotkey::{PRESETS, resolve};
 
 /// A button the user can press.
@@ -611,34 +611,48 @@ pub fn settings_view(
     // says so instead of writing a value that would fail.
     match autostart {
         Autostart::Unsupported => {}
-        Autostart::Available { enabled } => rows.push(SettingsRow {
-            group: SettingsGroup::Dictation,
-            label: "Iniciar con Windows".into(),
-            value: if enabled {
-                "Activado".into()
-            } else {
-                "Desactivado".into()
-            },
-            choices: vec![
-                SettingsChoice {
-                    label: "Sí".into(),
-                    value: SettingsValue::Autostart(true),
-                    selected: enabled,
-                },
-                SettingsChoice {
-                    label: "No".into(),
-                    value: SettingsValue::Autostart(false),
-                    selected: !enabled,
-                },
-            ],
-            control: SettingsControl::Switch,
-            enabled: true,
-        }),
-        Autostart::MissingExecutable => {
+        Autostart::Available { enabled, stale } => {
             rows.push(SettingsRow {
                 group: SettingsGroup::Dictation,
                 label: "Iniciar con Windows".into(),
-                value: "No disponible".into(),
+                value: if enabled {
+                    "Activado".into()
+                } else {
+                    "Desactivado".into()
+                },
+                choices: vec![
+                    SettingsChoice {
+                        label: "Sí".into(),
+                        value: SettingsValue::Autostart(true),
+                        selected: enabled,
+                    },
+                    SettingsChoice {
+                        label: "No".into(),
+                        value: SettingsValue::Autostart(false),
+                        selected: !enabled,
+                    },
+                ],
+                control: SettingsControl::Switch,
+                enabled: true,
+            });
+            // R4-004: the value names another file, so Windows would start that
+            // one; the switch shows on and the page asks to turn it off and on.
+            if stale {
+                autostart_notice = Some(String::from(STALE_NOTICE));
+            }
+        }
+        Autostart::MissingExecutable { enabled } => {
+            // R3-autostart-stale-run: without `eco-gui.exe` the switch cannot be
+            // turned on, but a value that is still there has to remain
+            // removable, so the row stays enabled while it shows on.
+            rows.push(SettingsRow {
+                group: SettingsGroup::Dictation,
+                label: "Iniciar con Windows".into(),
+                value: if enabled {
+                    "Activado".into()
+                } else {
+                    "No disponible".into()
+                },
                 choices: vec![
                     SettingsChoice {
                         label: "Sí".into(),
@@ -648,15 +662,17 @@ pub fn settings_view(
                     SettingsChoice {
                         label: "No".into(),
                         value: SettingsValue::Autostart(false),
-                        selected: false,
+                        selected: enabled,
                     },
                 ],
                 control: SettingsControl::Switch,
-                enabled: false,
+                enabled,
             });
-            autostart_notice = Some(String::from(
-                "No se encontró «eco-gui.exe» junto a Eco, así que «Iniciar con Windows» no está disponible.",
-            ));
+            autostart_notice = Some(String::from(if enabled {
+                MISSING_STORED_NOTICE
+            } else {
+                MISSING_NOTICE
+            }));
         }
     }
 
@@ -2081,7 +2097,10 @@ mod tests {
             &settings,
             false,
             false,
-            Autostart::Available { enabled: true },
+            Autostart::Available {
+                enabled: true,
+                stale: false,
+            },
             &[],
             None,
         );
@@ -2115,7 +2134,10 @@ mod tests {
             &Settings::default(),
             false,
             false,
-            Autostart::Available { enabled: false },
+            Autostart::Available {
+                enabled: false,
+                stale: false,
+            },
             &[],
             None,
         );
@@ -2142,7 +2164,7 @@ mod tests {
             &Settings::default(),
             false,
             false,
-            Autostart::MissingExecutable,
+            Autostart::MissingExecutable { enabled: false },
             &[],
             None,
         );
@@ -2159,6 +2181,63 @@ mod tests {
             Some(
                 "No se encontró «eco-gui.exe» junto a Eco, así que «Iniciar con Windows» no está disponible."
             )
+        );
+    }
+
+    #[test]
+    fn a_run_value_for_another_folder_shows_on_and_asks_to_flip_it() {
+        // R4-004: the switch shows what Windows would run — on — and the page
+        // explains that the entry points somewhere else.
+        let view = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::Available {
+                enabled: true,
+                stale: true,
+            },
+            &[],
+            None,
+        );
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Iniciar con Windows")
+            .expect("fila de Iniciar con Windows");
+        assert_eq!(row.value, "Activado");
+        assert!(row.enabled, "la fila sigue usable para apagarla");
+        assert!(row.choices[0].selected);
+        assert_eq!(view.autostart_notice.as_deref(), Some(STALE_NOTICE));
+    }
+
+    #[test]
+    fn a_leftover_run_value_can_be_turned_off_without_the_window_executable() {
+        // R3-autostart-stale-run: the row is enabled, so «No» reaches the
+        // registry and deletes the value Eco left behind.
+        let view = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::MissingExecutable { enabled: true },
+            &[],
+            None,
+        );
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Iniciar con Windows")
+            .expect("fila de Iniciar con Windows");
+        assert!(row.enabled, "la fila permite apagar la entrada que quedó");
+        assert_eq!(row.value, "Activado");
+        assert!(
+            !row.choices[0].selected,
+            "«Sí» no está disponible sin el .exe"
+        );
+        assert!(row.choices[1].selected);
+        assert_eq!(row.choices[1].value, SettingsValue::Autostart(false));
+        assert_eq!(
+            view.autostart_notice.as_deref(),
+            Some(MISSING_STORED_NOTICE)
         );
     }
 
