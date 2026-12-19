@@ -299,15 +299,57 @@ fn malformed_commands_are_rejected_and_the_server_keeps_serving() -> TestResult 
 
 #[test]
 fn a_silent_client_does_not_block_the_server_for_ever() -> TestResult {
-    // A peer that connects and never sends a line is dropped after the I/O
-    // timeout (5 s), and the next client is served. On Windows the named pipe
-    // has no timeouts, so this proves the helper-thread read bound.
+    // A peer that connects and never sends a line is dropped at its deadline and
+    // the next client is served. Named pipes have no I/O timeouts on Windows, so
+    // the deadline is the nonblocking read loop there.
     let (_dir, path) = temp_socket()?;
     let handle = Server::bind(&path)?.serve(handler())?;
     let silent = connect(&path)?;
     std::thread::sleep(std::time::Duration::from_millis(5_500));
     assert_status(&path, "idle")?;
     drop(silent);
+    handle.shutdown();
+    handle.join()?;
+    Ok(())
+}
+
+#[test]
+fn a_client_that_never_reads_its_reply_does_not_stop_the_server() -> TestResult {
+    // A peer that sends a command and then ignores the answer: writing the reply
+    // must not hold the accept loop, so the next client is served while that
+    // peer is still connected (R1-001).
+    let (_dir, path) = temp_socket()?;
+    let handle = Server::bind(&path)?.serve(handler())?;
+
+    let mut deaf = connect(&path)?;
+    deaf.send_request(&Request::ToggleDictation)?;
+    // Let the server answer the command it just read, into a pipe or socket the
+    // peer never reads.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_status(&path, "recording")?;
+    // Leaving with the reply unread is fine too: the server has already moved on.
+    drop(deaf);
+
+    handle.shutdown();
+    handle.join()?;
+    Ok(())
+}
+
+#[test]
+fn a_peer_that_connects_and_leaves_does_not_stop_the_server() -> TestResult {
+    // The single-instance probe of a second launch, and any client that gives up
+    // mid-handshake, connect and disappear without a line. That must not end the
+    // accept loop, which would leave the running instance unreachable (R4-002);
+    // on Windows a nonblocking named pipe cannot tell such a peer from a silent
+    // one, so the connection is dropped at its deadline instead.
+    let (_dir, path) = temp_socket()?;
+    let handle = Server::bind(&path)?.serve(handler())?;
+    for _ in 0..2 {
+        drop(connect(&path)?);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_status(&path, "idle")?;
+
     handle.shutdown();
     handle.join()?;
     Ok(())

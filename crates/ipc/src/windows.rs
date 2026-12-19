@@ -13,15 +13,20 @@
 //! [`IpcError::AlreadyRunning`]. The default pipe security only grants write
 //! access to the creating user, SYSTEM and administrators, so other users
 //! cannot send commands.
+//!
+//! Named pipes have no I/O timeouts (`interprocess` answers `Unsupported`), so
+//! every connection is switched to nonblocking mode and read and written by
+//! polling with a deadline: a silent or slow peer neither leaks a thread nor
+//! holds the accept loop, and a reply to a peer that stopped reading cannot
+//! block it either.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{
@@ -36,8 +41,22 @@ use crate::protocol::{
 /// Longest line accepted from a peer, to bound memory use.
 pub const MAX_LINE: usize = 1024 * 1024;
 
-/// How long a peer may take to send a line before it is dropped.
+/// How long a peer may take to finish a line before it is dropped.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a new connection may stay completely silent before it is dropped.
+///
+/// On a nonblocking named pipe "nothing to read yet" and "the peer closed its
+/// end" are both an empty read — `interprocess` turns `ERROR_NO_DATA`,
+/// `ERROR_BROKEN_PIPE` and `ERROR_PIPE_NOT_CONNECTED` into `Ok(0)` (its Windows
+/// `downgrade_eof`), so the accept loop cannot tell a peer that left from one
+/// that is about to speak. Without this bound the single-instance connect probe
+/// of a second launch, and any client that gives up, would hold the loop for the
+/// whole [`IO_TIMEOUT`].
+const SILENT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long a read or write that would block waits before it is retried.
+const RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How often the accept loop checks the shutdown flag.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -89,23 +108,62 @@ fn name_for(path: &Path) -> std::io::Result<Name<'static>> {
     pipe_name(path).to_ns_name::<GenericNamespaced>()
 }
 
+/// The error for a peer that let its deadline pass.
+fn timed_out() -> IpcError {
+    IpcError::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "el otro extremo no respondió a tiempo",
+    ))
+}
+
+/// Whether the other end is gone instead of the pipe being momentarily busy.
+///
+/// `ERROR_NO_DATA` covers both meanings on Windows — a closed pipe and a full
+/// nonblocking buffer — and a reply is a short line that fits the pipe buffer,
+/// so a broken pipe during a write means nobody will read it.
+fn peer_gone(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::NotConnected
+    )
+}
+
 /// One client or server end of a connection. Requests and replies are read and
 /// written as single lines.
 ///
-/// Named pipes have no I/O timeouts (`interprocess` answers `Unsupported`),
-/// so each line is read on a short-lived thread and abandoned after
-/// [`IO_TIMEOUT`]: a silent peer cannot block the accept loop or the CLI. The
-/// abandoned thread ends as soon as that peer closes its end. Writes are single
-/// short lines that fit the pipe buffer, so they do not block.
+/// The stream is nonblocking: every read and write retries with
+/// [`RETRY_INTERVAL`] until its deadline and then fails, which drops the stream
+/// and closes its handle. No helper thread is involved, so a peer that goes
+/// silent leaks nothing (R1-002/R4-001) and a peer that stops reading cannot
+/// park the thread that sends the reply (R1-001).
 pub struct Connection {
-    /// `None` once a read timed out: the stream stays with the reading thread.
-    stream: Option<BufReader<Stream>>,
+    stream: BufReader<Stream>,
+    /// How long the peer may stay silent before the first byte of a line.
+    silence: Duration,
 }
 
 impl Connection {
-    fn new(stream: Stream) -> Result<Self, IpcError> {
+    /// Server end: a peer that never speaks is dropped after
+    /// [`SILENT_TIMEOUT`], because this is the thread every command needs.
+    fn server(stream: Stream) -> Result<Self, IpcError> {
+        Self::new(stream, SILENT_TIMEOUT)
+    }
+
+    /// Client end: the reply gets the whole [`IO_TIMEOUT`].
+    fn client(stream: Stream) -> Result<Self, IpcError> {
+        Self::new(stream, IO_TIMEOUT)
+    }
+
+    fn new(stream: Stream, silence: Duration) -> Result<Self, IpcError> {
+        // A read or write that would wait reports back instead of parking the
+        // accept loop or the CLI; the loops below turn that into a deadline.
+        stream.set_nonblocking(true)?;
         Ok(Self {
-            stream: Some(BufReader::new(stream)),
+            stream: BufReader::new(stream),
+            silence,
         })
     }
 
@@ -131,72 +189,89 @@ impl Connection {
         self.write_line(&encode_reply(reply))
     }
 
-    /// Writes a raw line; used by tests and protocol tooling.
+    /// Writes a raw line, bounded by [`IO_TIMEOUT`]; used by tests and protocol
+    /// tooling.
     pub fn write_line(&mut self, line: &str) -> Result<(), IpcError> {
-        let stream = self.stream.as_mut().ok_or(IpcError::Closed)?.get_mut();
-        stream.write_all(line.as_bytes())?;
+        let bytes = line.as_bytes();
+        let stream = self.stream.get_mut();
+        let mut written = 0;
+        let mut deadline = Instant::now() + IO_TIMEOUT;
+        while written < bytes.len() {
+            match stream.write(&bytes[written..]) {
+                // No room in the buffer yet: retry below.
+                Ok(0) => {}
+                Ok(count) => {
+                    written += count;
+                    deadline = Instant::now() + IO_TIMEOUT;
+                    continue;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                // A peer that is gone (or closed its end) will not read the
+                // reply: give up instead of spending the deadline on it.
+                Err(err) if peer_gone(&err) => return Err(IpcError::Closed),
+                Err(err) => return Err(err.into()),
+            }
+            if Instant::now() >= deadline {
+                return Err(timed_out());
+            }
+            thread::sleep(RETRY_INTERVAL);
+        }
         stream.flush()?;
         Ok(())
     }
 
-    /// Reads one line, giving up after [`IO_TIMEOUT`].
+    /// Reads one line, giving up after [`IO_TIMEOUT`] without progress and after
+    /// [`Connection::silence`] before the first byte.
     fn read_line(&mut self) -> Result<String, IpcError> {
-        let mut reader = self.stream.take().ok_or(IpcError::Closed)?;
-        let (sender, receiver) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("eco-ipc-read".into())
-            .spawn(move || {
-                let line = read_line_from(&mut reader);
-                let _ = sender.send((reader, line));
-            })
-            .map_err(IpcError::Thread)?;
-        match receiver.recv_timeout(IO_TIMEOUT) {
-            Ok((reader, line)) => {
-                self.stream = Some(reader);
-                line
-            }
-            Err(RecvTimeoutError::Timeout) => Err(IpcError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "el otro extremo no respondió a tiempo",
-            ))),
-            Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
-        }
-    }
-}
-
-/// Reads one line from `reader`, bounded by [`MAX_LINE`].
-fn read_line_from(reader: &mut BufReader<Stream>) -> Result<String, IpcError> {
-    let mut line = Vec::new();
-    loop {
-        let (chunk, taken) = {
-            let available = match reader.fill_buf() {
-                Ok(available) => available,
-                // A client that closed its end shows up as a broken pipe.
-                Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
-                    return Err(IpcError::Closed);
-                }
-                Err(err) => return Err(err.into()),
+        let mut line = Vec::new();
+        let mut deadline = Instant::now() + self.silence;
+        loop {
+            let (chunk, taken) = {
+                let available = match self.stream.fill_buf() {
+                    // Empty read: no data yet, or the peer closed its end, which
+                    // a nonblocking named pipe reports the same way. Wait for
+                    // the deadline instead of mistaking it for a closed line.
+                    Ok([]) => {
+                        if Instant::now() >= deadline {
+                            return Err(timed_out());
+                        }
+                        thread::sleep(RETRY_INTERVAL);
+                        continue;
+                    }
+                    Ok(available) => available,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            return Err(timed_out());
+                        }
+                        thread::sleep(RETRY_INTERVAL);
+                        continue;
+                    }
+                    // A client that closed its end shows up as a broken pipe.
+                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                        return Err(IpcError::Closed);
+                    }
+                    Err(err) => return Err(err.into()),
+                };
+                let take = match available.iter().position(|byte| *byte == b'\n') {
+                    Some(index) => index + 1,
+                    None => available.len(),
+                };
+                (available[..take].to_vec(), take)
             };
-            if available.is_empty() {
-                return Err(IpcError::Closed);
+            if line.len() + chunk.len() > MAX_LINE {
+                return Err(IpcError::LineTooLong);
             }
-            let take = match available.iter().position(|byte| *byte == b'\n') {
-                Some(index) => index + 1,
-                None => available.len(),
-            };
-            (available[..take].to_vec(), take)
-        };
-        if line.len() + chunk.len() > MAX_LINE {
-            return Err(IpcError::LineTooLong);
+            let complete = chunk.last() == Some(&b'\n');
+            line.extend_from_slice(&chunk);
+            self.stream.consume(taken);
+            if complete {
+                break;
+            }
+            // The line is arriving: the rest gets the full deadline.
+            deadline = Instant::now() + IO_TIMEOUT;
         }
-        let complete = chunk.last() == Some(&b'\n');
-        line.extend_from_slice(&chunk);
-        reader.consume(taken);
-        if complete {
-            break;
-        }
+        String::from_utf8(line).map_err(|_| IpcError::Protocol(ProtocolError::NotUtf8))
     }
-    String::from_utf8(line).map_err(|_| IpcError::Protocol(ProtocolError::NotUtf8))
 }
 
 /// Bound listening pipe.
@@ -350,7 +425,12 @@ pub fn connect(path: &Path) -> Result<Connection, IpcError> {
         source,
     };
     let stream = Stream::connect(name_for(path).map_err(connect_error)?).map_err(connect_error)?;
-    Connection::new(stream)
+    Connection::client(stream).map_err(|err| match err {
+        // Preparing the client stream is part of connecting, so the CLI still
+        // says it could not connect instead of reporting a vague I/O failure.
+        IpcError::Io(source) => connect_error(source),
+        other => other,
+    })
 }
 
 /// Sends one request and reads the reply.
@@ -375,6 +455,15 @@ where
                 thread::sleep(POLL_INTERVAL);
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            // R4-002: a client that connected and aborted, or a connection reset
+            // during the handshake, is one lost connection — the pipe instance is
+            // still listening. Ending the loop here would leave the running
+            // instance alive but unreachable, so skip the connection and carry
+            // on. The sleep keeps a lasting failure from spinning the CPU.
+            Err(err) if transient(&err) => {
+                warn!(error = %err, "conexión IPC descartada al aceptar");
+                thread::sleep(POLL_INTERVAL);
+            }
             Err(err) => {
                 error!(error = %err, "el canal IPC dejó de aceptar conexiones");
                 break;
@@ -383,18 +472,29 @@ where
     }
 }
 
+/// Accept errors that only mean the connection that was arriving is gone.
+///
+/// `interprocess` handles `ERROR_NO_DATA` and `ERROR_PIPE_CONNECTED` inside
+/// `accept` (it disconnects the dead instance and tries again), so these are the
+/// per-connection failures Windows still reports for a listening pipe.
+fn transient(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::TimedOut
+    )
+}
+
 /// Serves one connection; returns true when it carried `quit`.
 fn handle_connection<H>(stream: Stream, handler: &mut H) -> bool
 where
     H: FnMut(Request) -> Reply,
 {
-    // The listener accepts without blocking; the connection itself blocks,
-    // bounded by the I/O timeouts.
-    if let Err(err) = stream.set_nonblocking(false) {
-        warn!(error = %err, "no se pudo preparar la conexión IPC");
-        return false;
-    }
-    let mut connection = match Connection::new(stream) {
+    let mut connection = match Connection::server(stream) {
         Ok(connection) => connection,
         Err(err) => {
             warn!(error = %err, "no se pudo preparar la conexión IPC");
