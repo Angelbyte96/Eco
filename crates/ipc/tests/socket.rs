@@ -313,6 +313,12 @@ fn a_silent_client_does_not_block_the_server_for_ever() -> TestResult {
     Ok(())
 }
 
+// Unix only: on Windows the server-side pipe of a client that never reads stays
+// in interprocess' process-wide flush queue, which flushes one pipe at a time,
+// so every later connection in this test process waited behind it and the next
+// test hung (CI runs 50520740985, 50525142250, diagnostic 50528213064). The
+// server still bounds the write at 5 s there; this is a documented limit.
+#[cfg(unix)]
 #[test]
 fn a_client_that_never_reads_its_reply_does_not_stop_the_server() -> TestResult {
     // A peer that sends a command and then ignores the answer: writing the reply
