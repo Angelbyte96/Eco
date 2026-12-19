@@ -138,5 +138,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # Runs every test binary even if one fails, so one run shows every Windows failure.
+      # A hung test (e.g. an IPC deadlock) fails the step instead of the 90-minute job limit.
       - name: Test
+        timeout-minutes: 20
         run: cargo test --workspace --locked --no-fail-fast
