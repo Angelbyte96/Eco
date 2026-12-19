@@ -270,8 +270,11 @@ impl Server {
             path: path.to_path_buf(),
             source,
         };
-        if connect_bounded(name_for(path).map_err(bind_error)?).is_ok() {
-            return Err(IpcError::AlreadyRunning(path.to_path_buf()));
+        // Only a missing pipe means no instance: a busy or timed-out probe is a
+        // live instance that cannot answer yet, so it must not be replaced.
+        match connect_bounded(name_for(path).map_err(bind_error)?) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(IpcError::AlreadyRunning(path.to_path_buf())),
         }
         let listener = ListenerOptions::new()
             .name(name_for(path).map_err(bind_error)?)
