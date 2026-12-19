@@ -4,16 +4,27 @@
 //! unit-tested: the state → icon mapping, the animation frames, the menu model
 //! and the ARGB32 conversion. The ksni callbacks only send on channels: doing
 //! anything blocking there would freeze the menu GNOME Shell is drawing.
+//!
+//! The StatusNotifierItem (ksni) only exists on Linux; elsewhere [`start`]
+//! answers `None` until that platform has its own indicator, and the window
+//! stays visible instead.
 
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+#[cfg(target_os = "linux")]
+use std::thread;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eco_core::{DictationState, DriverCommand};
-use flume::{Receiver, RecvTimeoutError, Sender};
+use flume::Sender;
+#[cfg(target_os = "linux")]
+use flume::{Receiver, RecvTimeoutError};
+#[cfg(target_os = "linux")]
 use ksni::blocking::TrayMethods;
 use resvg::{tiny_skia, usvg};
-use tracing::{info, warn};
+#[cfg(target_os = "linux")]
+use tracing::info;
+use tracing::warn;
 
 use crate::presenter::UiSection;
 
@@ -412,6 +423,7 @@ fn sooner(wait: Option<Duration>, after: Duration) -> Option<Duration> {
 
 /// Whether this push is the first of a new icon kind, so the log gets one line
 /// per shown icon and not one per animation frame (S10).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn first_of_kind(logged: Option<IconKind>, kind: IconKind) -> bool {
     logged != Some(kind)
 }
@@ -484,6 +496,7 @@ pub fn render_argb32(svg: &str, size: i32) -> Option<Vec<u8>> {
 }
 
 /// The pixmaps for one frame of `kind`, one per size in [`ICON_SIZES`].
+#[cfg(target_os = "linux")]
 pub fn icon_pixmaps(kind: IconKind, frame: usize) -> Vec<ksni::Icon> {
     let svg = icon_svg(kind, frame);
     ICON_SIZES
@@ -554,6 +567,7 @@ pub fn menu_entries(state: &DictationState) -> Vec<MenuEntry> {
 /// Returns `None` when the desktop has no StatusNotifierItem watcher (for
 /// example the ubuntu-appindicators extension is disabled); the caller then
 /// keeps the window visible instead of leaving an invisible application.
+#[cfg(target_os = "linux")]
 pub fn start(commands: Sender<DriverCommand>, ui: Sender<UiCommand>) -> Option<TrayHandle> {
     let tray = EcoTray {
         state: DictationState::Idle,
@@ -587,12 +601,21 @@ pub fn start(commands: Sender<DriverCommand>, ui: Sender<UiCommand>) -> Option<T
     })
 }
 
+/// No indicator on this platform yet: the window stays visible.
+#[cfg(not(target_os = "linux"))]
+pub fn start(_commands: Sender<DriverCommand>, _ui: Sender<UiCommand>) -> Option<TrayHandle> {
+    warn!("este sistema todavía no tiene icono en la bandeja; la ventana queda visible");
+    None
+}
+
 /// Renders one frame for each size, once per icon kind.
+#[cfg(target_os = "linux")]
 struct Images {
     kind: IconKind,
     frames: Vec<Vec<ksni::Icon>>,
 }
 
+#[cfg(target_os = "linux")]
 impl Images {
     fn new(kind: IconKind) -> Self {
         let frames = (0..frame_count(kind))
@@ -615,6 +638,7 @@ impl Images {
 ///
 /// The callbacks only send on channels: anything blocking would freeze the
 /// menu GNOME Shell is drawing (L6).
+#[cfg(target_os = "linux")]
 struct EcoTray {
     /// Real dictation state, used by the menu (the text stays reachable even
     /// after the green check expires).
@@ -626,6 +650,7 @@ struct EcoTray {
     ui: Sender<UiCommand>,
 }
 
+#[cfg(target_os = "linux")]
 impl EcoTray {
     fn set_state(&mut self, state: DictationState) {
         self.state = state;
@@ -666,6 +691,7 @@ impl EcoTray {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl ksni::Tray for EcoTray {
     fn id(&self) -> String {
         "eco".into()
@@ -715,6 +741,7 @@ impl ksni::Tray for EcoTray {
 ///
 /// All the timing lives in [`IconClock`]; this thread only forwards its decisions
 /// to ksni.
+#[cfg(target_os = "linux")]
 fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<TrayUpdate>) {
     let mut clock = IconClock::new(Instant::now());
     // Only for the log line: one entry per shown icon, not per animation frame.
@@ -781,6 +808,7 @@ fn run_indicator(handle: ksni::blocking::Handle<EcoTray>, updates: Receiver<Tray
 
 /// Writes one line per shown icon kind, so a missing check is diagnosable from
 /// `serve.log` (S10).
+#[cfg(target_os = "linux")]
 fn log_icon(logged: Option<IconKind>, kind: IconKind) -> Option<IconKind> {
     if first_of_kind(logged, kind) {
         info!(kind = ?kind, "icono de la barra");
@@ -812,6 +840,7 @@ impl TrayHandle {
 }
 
 /// What the tray thread receives.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum TrayUpdate {
     State(DictationState),
     Stop,
@@ -1026,6 +1055,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pixmaps_are_offered_in_every_size() {
         let icons = icon_pixmaps(IconKind::Recording, 0);
@@ -1062,6 +1092,7 @@ mod tests {
         assert!(!UiCommand::Quit.presents_window());
     }
 
+    #[cfg(target_os = "linux")]
     fn test_tray() -> (EcoTray, Receiver<DriverCommand>, Receiver<UiCommand>) {
         let (commands, command_rx) = flume::unbounded();
         let (ui, ui_rx) = flume::unbounded();
@@ -1076,6 +1107,7 @@ mod tests {
         (tray, command_rx, ui_rx)
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn double_click_opens_the_window_without_recording() {
         use ksni::Tray;
@@ -1085,6 +1117,7 @@ mod tests {
         assert!(commands.try_recv().is_err(), "el doble clic ya no graba");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn middle_click_does_nothing() {
         use ksni::Tray;

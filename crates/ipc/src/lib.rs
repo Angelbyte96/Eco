@@ -1,4 +1,4 @@
-//! Unix-socket control channel for Eco.
+//! Local control channel for Eco: a Unix socket on Unix, a named pipe on Windows.
 //!
 //! [`Server`] binds `$XDG_RUNTIME_DIR/eco.sock` with mode `0600`, detects and
 //! replaces stale socket files, refuses to steal a live one, and turns each
@@ -11,9 +11,8 @@
 //! `eco-ipc/1` and carries `toggle`, `status` or `quit`; replies are `ok`,
 //! `state` or `error`.
 //!
-//! Only Unix-domain sockets are implemented today. A future Windows port adds
-//! named pipes behind the same API (S17, documented in [`unix`]); no Windows
-//! code ships in this crate.
+//! Unix uses Unix-domain sockets (`unix`); Windows uses a per-user named pipe
+//! (`windows`) behind the same API, so the protocol and callers are shared.
 
 pub mod protocol;
 #[cfg(unix)]
@@ -23,5 +22,10 @@ pub use protocol::{
     PROTOCOL_VERSION, ProtocolError, Reply, Request, decode_reply, decode_request, encode_reply,
     encode_request,
 };
+#[cfg(windows)]
+mod windows;
+
 #[cfg(unix)]
 pub use unix::{Connection, IpcError, Server, ServerHandle, connect, request};
+#[cfg(windows)]
+pub use windows::{Connection, IpcError, Server, ServerHandle, connect, pipe_name, request};

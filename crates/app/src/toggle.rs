@@ -2,9 +2,10 @@
 //! arranca si todavía no hay ninguna.
 //!
 //! Si no hay nadie escuchando, se lanza la ventana de Eco (`eco` sin
-//! subcomando) desacoplada (con `setsid` cuando está disponible) y su salida va
-//! a `~/.local/share/eco/serve.log`. Después se espera como máximo 5 segundos a
-//! que el socket acepte conexiones.
+//! subcomando) desacoplada (con `setsid` cuando está disponible; en Windows,
+//! como proceso separado sin consola) y su salida va a `serve.log` en la carpeta
+//! de datos (`~/.local/share/eco/` en Linux). Después se espera como máximo
+//! 5 segundos a que el canal de control acepte conexiones.
 
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
@@ -91,13 +92,21 @@ fn start_instance(paths: &AppPaths) -> Result<()> {
 fn spawn(exe: &Path, paths: &AppPaths, via_setsid: bool) -> std::io::Result<Child> {
     let out = open_log(&paths.serve_log)?;
     let err = open_log(&paths.serve_log)?;
-    let mut command = if via_setsid {
+    let mut command = if via_setsid && cfg!(unix) {
         let mut command = Command::new("setsid");
         command.arg(exe);
         command
     } else {
         Command::new(exe)
     };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window, and not tied to the terminal that ran the shortcut.
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(out))

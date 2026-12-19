@@ -1,4 +1,5 @@
-//! Server and client over a real Unix socket in a temporary directory.
+//! Server and client over a real Unix socket (a named pipe on Windows) named
+//! after a path in a temporary directory.
 //!
 //! No audio device and no model is involved: the handler is a counter.
 //! Integration-test crates are not compiled with `cfg(test)`, so they avoid
@@ -60,6 +61,7 @@ fn toggle_status_and_quit_over_the_socket() -> TestResult {
     let server = Server::bind(&path)?;
     assert_eq!(server.path(), path);
     let handle = server.serve(handler())?;
+    #[cfg(unix)]
     assert!(path.exists(), "el socket existe mientras la instancia vive");
 
     assert_eq!(
@@ -84,11 +86,13 @@ fn toggle_status_and_quit_over_the_socket() -> TestResult {
         }
     );
     handle.join()?;
+    #[cfg(unix)]
     assert!(!path.exists(), "quitar la instancia borra el socket");
     assert!(matches!(connect(&path), Err(IpcError::Connect { .. })));
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn stale_socket_file_is_replaced() -> TestResult {
     let (_dir, path) = temp_socket()?;
@@ -115,12 +119,14 @@ fn instance_mid_startup_is_not_raced() -> TestResult {
     // socket file still looks stale. Binding must fail without touching it,
     // otherwise both instances end up running and one becomes unreachable.
     let (dir, path) = temp_socket()?;
+    #[cfg(unix)]
     {
         let stale = std::os::unix::net::UnixListener::bind(&path)?;
         drop(stale);
     }
     let lock = std::fs::File::create(dir.path().join("eco.sock.lock"))?;
     lock.try_lock()?;
+    #[cfg(unix)]
     let inode_before = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path)?);
 
     match Server::bind(&path) {
@@ -128,11 +134,14 @@ fn instance_mid_startup_is_not_raced() -> TestResult {
         Err(other) => return Err(format!("se esperaba AlreadyRunning, se obtuvo: {other}").into()),
         Ok(_) => return Err("no debe arrancar mientras otra instancia tiene el lock".into()),
     }
-    let inode_after = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path)?);
-    assert_eq!(
-        inode_before, inode_after,
-        "el socket de la otra instancia no se toca"
-    );
+    #[cfg(unix)]
+    {
+        let inode_after = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path)?);
+        assert_eq!(
+            inode_before, inode_after,
+            "el socket de la otra instancia no se toca"
+        );
+    }
 
     // Once the other instance gives up, startup works and replaces the stale file.
     drop(lock);
@@ -155,6 +164,7 @@ fn live_socket_is_not_stolen() -> TestResult {
             return Err("la segunda instancia no debe adueñarse del socket vivo".into());
         }
     }
+    #[cfg(unix)]
     assert!(
         path.exists(),
         "el socket de la instancia viva sigue en su lugar"
@@ -166,6 +176,7 @@ fn live_socket_is_not_stolen() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_file_is_user_only() -> TestResult {
     use std::os::unix::fs::PermissionsExt;
@@ -179,6 +190,28 @@ fn socket_file_is_user_only() -> TestResult {
         !path.exists(),
         "soltar el servidor sin servir también limpia"
     );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn each_path_gets_its_own_stable_pipe() -> TestResult {
+    let (_dir_a, a) = temp_socket()?;
+    let (_dir_b, b) = temp_socket()?;
+    assert_eq!(eco_ipc::pipe_name(&a), eco_ipc::pipe_name(&a));
+    assert_ne!(eco_ipc::pipe_name(&a), eco_ipc::pipe_name(&b));
+    assert!(eco_ipc::pipe_name(&a).starts_with("eco-"));
+
+    // Two instances on different paths run side by side.
+    let first = Server::bind(&a)?.serve(handler())?;
+    let second = Server::bind(&b)?.serve(handler())?;
+    request(&a, &Request::ToggleDictation)?;
+    assert_status(&a, "recording")?;
+    assert_status(&b, "idle")?;
+    first.shutdown();
+    second.shutdown();
+    first.join()?;
+    second.join()?;
     Ok(())
 }
 

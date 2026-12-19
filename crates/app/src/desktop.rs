@@ -99,6 +99,9 @@ pub fn install(data_home: &Path, exec: &Path) -> Result<Installed> {
 
 /// `eco install-desktop`.
 pub fn run() -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        anyhow::bail!("«eco install-desktop» solo existe en Linux (escritorios XDG)");
+    }
     let exec =
         std::env::current_exe().context("no se pudo determinar la ruta del ejecutable eco")?;
     let home = std::env::var_os("HOME");

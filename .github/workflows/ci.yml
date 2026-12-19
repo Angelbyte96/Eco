@@ -65,3 +65,35 @@ jobs:
       # marked #[ignore] and do not run here.
       - name: Test
         run: cargo test --workspace --locked
+
+  windows:
+    name: Windows (clippy, test)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image ships MSVC, CMake and LLVM; whisper-rs finds libclang through
+      # LIBCLANG_PATH. Formatting is checked once, in the Ubuntu job.
+      - name: Point bindgen at LLVM
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          cmake --version
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
