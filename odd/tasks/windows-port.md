@@ -29,6 +29,7 @@ Branch `feat/windows-port` from main 674093b. Linux behavior must stay unchanged
 - [x] T9 (S4) Windows data in %LOCALAPPDATA% (non-roaming) instead of %APPDATA%; Linux unchanged (directories gives the same XDG dir). Route: inline. Commit: see git log "fix(core): keep Eco data".
 - [ ] T10 (S10) IPC `show` request; a second `eco`/`eco-gui` launch asks the running instance to show its window and exits 0. Route: worker A. Commit: see `feat: a second launch shows the running window`. Local: eco-ipc 6+7, eco 60, workspace green; Windows clippy eco-ipc.
 - [ ] T11 (S11) «Iniciar con Windows» switch in Ajustes (HKCU Run entry → eco-gui.exe), Windows only. Route: worker B. Commit: 611ab4b (winreg+lock), c14a664. Local: eco-ui 144, Windows clippy eco-ui.
+- [ ] T12 (S6, S11, S4) Harden after review advisories (L12): Windows IPC without helper threads (non-blocking read/write with a deadline, so silent/slow peers neither leak threads/handles nor block writes; transient accept errors do not kill the accept loop); autostart can be turned off when eco-gui.exe is missing and shows a stale Run entry; eco-gui logs startup failures somewhere visible. Route: worker. Commit: 832d57e, a5b79cd. Local: workspace green, Windows clippy ipc+ui; Windows runtime of PIPE_NOWAIT reads proven only by CI.
 - [ ] T8 (S1, S3) User manual test on the laptop; then Vulkan benchmark (later). Route: user. Commit: —
 
 ## Manual tests on the laptop (T8, next session)
@@ -53,6 +54,7 @@ The user has no access to the laptop in this session (L9); everything below wait
 - L1. User (2026-12-19): «Actualmente me encuentro vía remota en mi celular, podemos comenzar lo del port de Eco para Windows?»
 - L2. User answers (2026-12-19): S1-S4 options chosen as quoted above.
 - L3. Explore map: gpui_platform 0.3.0 selects gpui_platform_windows automatically by target; workspace lint `unsafe_code = "forbid"` → prefer safe crates (named pipes, tray, hotkey); history `make_private` already no-op off Unix; ipc API is in `crates/ipc/src/unix.rs`.
+- L12. Native review review-0ba729d7f7ca23c1 (risk, resilience, reliability) APPROVED and acknowledged on 9cfca4f; 9 non-blocking advisories: R1-001 blocking reply write, R1-002/R4-001 leaked read thread+handle per silent peer, R3-ipc-silent-stall 5 s stall per silent client, R4-002 transient accept errors end the accept loop, R3-autostart-stale-run cannot turn off when exe missing, R4-004 stale Run path shown as on, R4-005 eco-gui startup failure invisible, R4-003 hotkey saved before registration (revert is async). T12 takes all but R4-003 (documented follow-up).
 - L11. CI 50508296463: Windows clippy and all non-IPC tests green, package zip built; IPC tests failed «named pipes do not support I/O timeouts» → fixed f7c873b (helper-thread read bound) + silent-client test.
 - L10. User (2026-12-19): «Exacto, quiero hacer lo más posible del port»; answers: S10 and S11 as quoted.
 - L9. User (2026-12-19): «Recuerda que no tengo la laptop ahora mismo, si hay que verificar algo que sea en otra sesión, podemos acumular solo lo necesario para probar y hacerlo después.»
