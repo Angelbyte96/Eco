@@ -19,6 +19,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -90,16 +91,21 @@ fn name_for(path: &Path) -> std::io::Result<Name<'static>> {
 
 /// One client or server end of a connection. Requests and replies are read and
 /// written as single lines.
+///
+/// Named pipes have no I/O timeouts (`interprocess` answers `Unsupported`),
+/// so each line is read on a short-lived thread and abandoned after
+/// [`IO_TIMEOUT`]: a silent peer cannot block the accept loop or the CLI. The
+/// abandoned thread ends as soon as that peer closes its end. Writes are single
+/// short lines that fit the pipe buffer, so they do not block.
 pub struct Connection {
-    stream: BufReader<Stream>,
+    /// `None` once a read timed out: the stream stays with the reading thread.
+    stream: Option<BufReader<Stream>>,
 }
 
 impl Connection {
     fn new(stream: Stream) -> Result<Self, IpcError> {
-        stream.set_recv_timeout(Some(IO_TIMEOUT))?;
-        stream.set_send_timeout(Some(IO_TIMEOUT))?;
         Ok(Self {
-            stream: BufReader::new(stream),
+            stream: Some(BufReader::new(stream)),
         })
     }
 
@@ -127,45 +133,70 @@ impl Connection {
 
     /// Writes a raw line; used by tests and protocol tooling.
     pub fn write_line(&mut self, line: &str) -> Result<(), IpcError> {
-        let stream = self.stream.get_mut();
+        let stream = self.stream.as_mut().ok_or(IpcError::Closed)?.get_mut();
         stream.write_all(line.as_bytes())?;
         stream.flush()?;
         Ok(())
     }
 
+    /// Reads one line, giving up after [`IO_TIMEOUT`].
     fn read_line(&mut self) -> Result<String, IpcError> {
-        let mut line = Vec::new();
-        loop {
-            let (chunk, taken) = {
-                let available = match self.stream.fill_buf() {
-                    Ok(available) => available,
-                    // A client that closed its end shows up as a broken pipe.
-                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
-                        return Err(IpcError::Closed);
-                    }
-                    Err(err) => return Err(err.into()),
-                };
-                if available.is_empty() {
+        let mut reader = self.stream.take().ok_or(IpcError::Closed)?;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("eco-ipc-read".into())
+            .spawn(move || {
+                let line = read_line_from(&mut reader);
+                let _ = sender.send((reader, line));
+            })
+            .map_err(IpcError::Thread)?;
+        match receiver.recv_timeout(IO_TIMEOUT) {
+            Ok((reader, line)) => {
+                self.stream = Some(reader);
+                line
+            }
+            Err(RecvTimeoutError::Timeout) => Err(IpcError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "el otro extremo no respondió a tiempo",
+            ))),
+            Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
+        }
+    }
+}
+
+/// Reads one line from `reader`, bounded by [`MAX_LINE`].
+fn read_line_from(reader: &mut BufReader<Stream>) -> Result<String, IpcError> {
+    let mut line = Vec::new();
+    loop {
+        let (chunk, taken) = {
+            let available = match reader.fill_buf() {
+                Ok(available) => available,
+                // A client that closed its end shows up as a broken pipe.
+                Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
                     return Err(IpcError::Closed);
                 }
-                let take = match available.iter().position(|byte| *byte == b'\n') {
-                    Some(index) => index + 1,
-                    None => available.len(),
-                };
-                (available[..take].to_vec(), take)
+                Err(err) => return Err(err.into()),
             };
-            if line.len() + chunk.len() > MAX_LINE {
-                return Err(IpcError::LineTooLong);
+            if available.is_empty() {
+                return Err(IpcError::Closed);
             }
-            let complete = chunk.last() == Some(&b'\n');
-            line.extend_from_slice(&chunk);
-            self.stream.consume(taken);
-            if complete {
-                break;
-            }
+            let take = match available.iter().position(|byte| *byte == b'\n') {
+                Some(index) => index + 1,
+                None => available.len(),
+            };
+            (available[..take].to_vec(), take)
+        };
+        if line.len() + chunk.len() > MAX_LINE {
+            return Err(IpcError::LineTooLong);
         }
-        String::from_utf8(line).map_err(|_| IpcError::Protocol(ProtocolError::NotUtf8))
+        let complete = chunk.last() == Some(&b'\n');
+        line.extend_from_slice(&chunk);
+        reader.consume(taken);
+        if complete {
+            break;
+        }
     }
+    String::from_utf8(line).map_err(|_| IpcError::Protocol(ProtocolError::NotUtf8))
 }
 
 /// Bound listening pipe.
