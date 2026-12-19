@@ -4,7 +4,7 @@ Dictado y transcripción **local** en español, escrito en Rust. Grabás con un 
 quieras (con las pausas que necesites) y obtenés el texto listo para copiar, sin mandar audio a ningún servidor.
 
 > Estado: **Fase 1 en desarrollo** — modo Dictado. Plataforma inicial: Ubuntu (GNOME sobre Wayland, PipeWire).
-> Los modos Entorno y Convertir, y el soporte de Windows, vienen después.
+> Los modos Entorno y Convertir vienen después. Windows 10/11 tiene soporte en desarrollo (ver [Windows](#windows)).
 
 | Paso | Contenido | Estado |
 |---|---|---|
@@ -447,8 +447,9 @@ Los ejecutables quedan en `target\release\` (`eco.exe` y `eco-gui.exe`).
 
 ## Datos
 
-En Windows las mismas carpetas están bajo `%APPDATA%\eco\` (`data\` para grabaciones, modelos,
-historial y registro; `config\` para los ajustes), y el canal de control es un *named pipe* en lugar del socket.
+En Windows los datos (grabaciones, modelos, historial y registro) están en `%LOCALAPPDATA%\eco\data\`,
+que no viaja con un perfil itinerante; los ajustes, en `%APPDATA%\eco\config\settings.json`. El canal de
+control es un *named pipe* en lugar del socket.
 
 | Qué | Dónde |
 |---|---|

@@ -4,7 +4,7 @@
 //! stay unchanged. The `path` callers pass (`AppPaths::socket_path`) is not a
 //! file here: it names the instance. The pipe is `\\.\pipe\eco-<hash>`, where
 //! `<hash>` is derived from the path; because the path lives under the user's
-//! `%APPDATA%`, every user (and every test directory) gets its own pipe.
+//! `%LOCALAPPDATA%`, every user (and every test directory) gets its own pipe.
 //!
 //! Single instance works as on Unix: an exclusive lock on `<path>.lock` is
 //! held for the whole server lifetime. A named pipe disappears with the
