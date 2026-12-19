@@ -34,6 +34,10 @@ notify-rust = "4.19"
 # Notification-area icon and its menu (S7). Safe API over Win32 (the workspace
 # forbids `unsafe`); `libappindicator` is Linux-only and stays off.
 tray-icon = { version = "0.28", default-features = false }
+# Global shortcut registered by Eco (S2): safe API over `RegisterHotKey`. Needs
+# a Win32 message loop on the thread that creates the manager, which GPUI
+# already pumps on the main thread; see `hotkey::windows`.
+global-hotkey = "0.9"
 
 [lints]
 workspace = true
