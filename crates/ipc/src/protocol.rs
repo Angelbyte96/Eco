@@ -5,6 +5,7 @@
 //! ```text
 //! eco-ipc/1 toggle
 //! eco-ipc/1 status
+//! eco-ipc/1 show
 //! eco-ipc/1 quit
 //! eco-ipc/1 ok recording
 //! eco-ipc/1 state ready Transcripción lista
@@ -27,6 +28,8 @@ pub enum Request {
     ToggleDictation,
     /// Ask for the session state without changing it.
     Status,
+    /// Ask the running instance to show its window (S10: second launch).
+    Show,
     /// Ask the instance to stop and remove its socket.
     Quit,
 }
@@ -73,6 +76,7 @@ pub fn encode_request(request: &Request) -> String {
     let verb = match request {
         Request::ToggleDictation => "toggle",
         Request::Status => "status",
+        Request::Show => "show",
         Request::Quit => "quit",
     };
     format!("{MAGIC}/{PROTOCOL_VERSION} {verb}\n")
@@ -87,6 +91,7 @@ pub fn decode_request(line: &str) -> Result<Request, ProtocolError> {
     match verb {
         "toggle" => Ok(Request::ToggleDictation),
         "status" => Ok(Request::Status),
+        "show" => Ok(Request::Show),
         "quit" => Ok(Request::Quit),
         other => Err(ProtocolError::UnknownCommand(other.to_string())),
     }
@@ -223,10 +228,58 @@ mod tests {
             (Request::ToggleDictation, "eco-ipc/1 toggle\n"),
             (Request::Status, "eco-ipc/1 status\n"),
             (Request::Quit, "eco-ipc/1 quit\n"),
+            (Request::Show, "eco-ipc/1 show\n"),
         ];
         for (request, line) in cases {
             assert_eq!(encode_request(&request), line);
             assert_eq!(decode_request(line), Ok(request));
+        }
+    }
+
+    #[test]
+    fn show_is_additive_and_the_older_lines_keep_their_bytes() {
+        // S10: an older instance must keep reading and writing exactly the
+        // same lines; `show` is a new request on top of the existing ones.
+        let older_requests = [
+            ("eco-ipc/1 toggle\n", Request::ToggleDictation),
+            ("eco-ipc/1 status\n", Request::Status),
+            ("eco-ipc/1 quit\n", Request::Quit),
+        ];
+        for (line, request) in older_requests {
+            assert_eq!(encode_request(&request), line);
+            assert_eq!(decode_request(line), Ok(request));
+        }
+        let older_replies = [
+            (
+                "eco-ipc/1 ok recording\n",
+                Reply::Ack {
+                    state: "recording".into(),
+                },
+            ),
+            (
+                "eco-ipc/1 state idle\n",
+                Reply::Status {
+                    state: "idle".into(),
+                    detail: None,
+                },
+            ),
+            (
+                "eco-ipc/1 state ready Hola\n",
+                Reply::Status {
+                    state: "ready".into(),
+                    detail: Some("Hola".into()),
+                },
+            ),
+            (
+                "eco-ipc/1 error la ventana no está abierta\n",
+                Reply::Error {
+                    message: "la ventana no está abierta".into(),
+                },
+            ),
+        ];
+        for (line, reply) in older_replies {
+            assert_eq!(encode_reply(&reply), line);
+            assert_eq!(decode_reply(line), Ok(reply));
         }
     }
 
@@ -293,6 +346,10 @@ mod tests {
         );
         assert_eq!(
             decode_request("eco-ipc/1 toggle extra\n"),
+            Err(ProtocolError::ExtraArguments)
+        );
+        assert_eq!(
+            decode_request("eco-ipc/1 show extra\n"),
             Err(ProtocolError::ExtraArguments)
         );
     }

@@ -183,6 +183,12 @@ pub fn ipc_dispatch(tx: &Sender<DriverCommand>, request: Request) -> Reply {
             }
             Err(reply) => reply,
         },
+        // S10: only the GPUI instance has a window to show; `eco serve` answers
+        // with a readable error instead of panicking or pretending to show it.
+        Request::Show => Reply::Error {
+            message: "la ventana no está abierta: esta instancia corre sin interfaz (eco serve)"
+                .into(),
+        },
     }
 }
 
@@ -3072,6 +3078,20 @@ mod tests {
         let saved = Settings::load(&h.driver.paths.settings_file).settings;
         assert_eq!(saved.audio_retention, AudioRetention::ThirtyDays);
         h.finish();
+    }
+
+    #[test]
+    fn show_without_a_window_is_a_spanish_error() {
+        // S10: `eco serve` answers `show` instead of panicking; the message is
+        // shown by the second launch that could not open its own window.
+        let (tx, _rx) = flume::unbounded();
+        match ipc_dispatch(&tx, Request::Show) {
+            Reply::Error { message } => assert!(
+                message.contains("ventana"),
+                "el error nombra la ventana ausente: {message}"
+            ),
+            other => panic!("se esperaba un error, se obtuvo: {other:?}"),
+        }
     }
 
     #[test]

@@ -8,8 +8,8 @@
 //! process later.
 //!
 //! The protocol is versioned plain text ([`protocol`]): every line starts with
-//! `eco-ipc/1` and carries `toggle`, `status` or `quit`; replies are `ok`,
-//! `state` or `error`.
+//! `eco-ipc/1` and carries `toggle`, `status`, `show` or `quit`; replies are
+//! `ok`, `state` or `error`.
 //!
 //! Unix uses Unix-domain sockets (`unix`); Windows uses a per-user named pipe
 //! (`windows`) behind the same API, so the protocol and callers are shared.
