@@ -14,6 +14,8 @@ Branch `feat/windows-port` from main 674093b. Linux behavior must stay unchanged
 - S7. On Windows, Eco shows a notification-area (tray) icon with the same states and menu as the Linux indicator (Grabar/Detener, Ver transcripción, Copiar, Historial, Ajustes, Salir).
 - S8. On Windows, auto-copy to the clipboard and notifications work.
 - S9. README documents building, the CI artifact and the hotkey on Windows.
+- S10. Second launch: «Mostrar la ventana existente (Recomendado)» — «Agrega un comando `show` al protocolo IPC. El segundo arranque le pide a la instancia que muestre su ventana y se cierra. En Linux funcionaría igual desde el lanzador.»
+- S11. Start with Windows: «Sí, interruptor en Ajustes (Recomendado)» — «Agrega o quita una entrada en HKCU\...\Run que apunta a eco-gui.exe, arrancando oculto en la bandeja. Solo en Windows.»
 
 ## Tasks
 
@@ -25,6 +27,8 @@ Branch `feat/windows-port` from main 674093b. Linux behavior must stay unchanged
 - [ ] T6 (S4) CI uploads a zip with eco.exe. Route: inline. Commit: 3d3158c (job `windows-package` on push to main / workflow_dispatch; zip has eco.exe, eco-gui.exe, README, licenses; new bin `eco-gui` = window under the Windows GUI subsystem, logs to serve.log). Pending: first packaged run.
 - [ ] T7 (S9) README Windows section. Route: inline. Commit: —
 - [x] T9 (S4) Windows data in %LOCALAPPDATA% (non-roaming) instead of %APPDATA%; Linux unchanged (directories gives the same XDG dir). Route: inline. Commit: see git log "fix(core): keep Eco data".
+- [ ] T10 (S10) IPC `show` request; a second `eco`/`eco-gui` launch asks the running instance to show its window and exits 0. Route: worker A. Commit: see `feat: a second launch shows the running window`. Local: eco-ipc 6+7, eco 60, workspace green; Windows clippy eco-ipc.
+- [ ] T11 (S11) «Iniciar con Windows» switch in Ajustes (HKCU Run entry → eco-gui.exe), Windows only. Route: worker B. Commit: 611ab4b (winreg+lock), c14a664. Local: eco-ui 144, Windows clippy eco-ui.
 - [ ] T8 (S1, S3) User manual test on the laptop; then Vulkan benchmark (later). Route: user. Commit: —
 
 ## Manual tests on the laptop (T8, next session)
@@ -38,15 +42,19 @@ The user has no access to the laptop in this session (L9); everything below wait
 5. Auto-copy: paste in Notepad after a dictation; a toast «Transcripción lista» appears (no Copiar button on Windows).
 6. Ajustes → «Atajo global»: switch to Ctrl+Shift+Espacio, it works immediately and survives a restart; pick a combination another app owns (if any) → notice and the previous one keeps working.
 7. `eco.exe toggle-dictado` from PowerShell with the window open toggles recording; with Eco closed it starts the window without a console.
-8. Second `eco-gui.exe` while one runs: refused (single instance); the log `%LOCALAPPDATA%\eco\data\serve.log` explains it.
+8. `%LOCALAPPDATA%\eco\data\serve.log` exists and logs the session (no console needed).
 9. «Salir» from the icon menu removes the icon and ends the process.
-10. Benchmark (S1, later): CPU transcription time for a ~10 s dictation with large-v3-turbo, to decide on a Vulkan feature.
+10. Open eco-gui.exe again from Start while Eco runs hidden: the existing window appears (S10).
+11. Ajustes → «Iniciar con Windows» on, sign out/in: Eco starts hidden in the tray; off removes it (S11).
+12. Benchmark (S1, later): CPU transcription time for a ~10 s dictation with large-v3-turbo, to decide on a Vulkan feature.
 
 ## Log
 
 - L1. User (2026-12-19): «Actualmente me encuentro vía remota en mi celular, podemos comenzar lo del port de Eco para Windows?»
 - L2. User answers (2026-12-19): S1-S4 options chosen as quoted above.
 - L3. Explore map: gpui_platform 0.3.0 selects gpui_platform_windows automatically by target; workspace lint `unsafe_code = "forbid"` → prefer safe crates (named pipes, tray, hotkey); history `make_private` already no-op off Unix; ipc API is in `crates/ipc/src/unix.rs`.
+- L11. CI 50508296463: Windows clippy and all non-IPC tests green, package zip built; IPC tests failed «named pipes do not support I/O timeouts» → fixed f7c873b (helper-thread read bound) + silent-client test.
+- L10. User (2026-12-19): «Exacto, quiero hacer lo más posible del port»; answers: S10 and S11 as quoted.
 - L9. User (2026-12-19): «Recuerda que no tengo la laptop ahora mismo, si hay que verificar algo que sea en otra sesión, podemos acumular solo lo necesario para probar y hacerlo después.»
 - L8. T5 design (worker): `Settings::hotkey` (default "ctrl+alt+space", serde default), `crates/ui/src/hotkey.rs` pure parse/presets (Ctrl+Alt+Espacio, Ctrl+Shift+Espacio, Ctrl+Alt+D, Win+Alt+Espacio), `hotkey/windows.rs` with `global-hotkey` 0.9 on the GPUI main thread; parent chose `DriverCommand::SetHotkey(String)` to persist the Ajustes choice (single settings path), reverting a combination Windows refuses.
 - L7. Slice boundary: T4 (59dbdde) + T6 (3d3158c) form the third slice (~120 lines).

@@ -414,6 +414,11 @@ Eco también corre en Windows 10/11 (x86_64), en CPU. Lo que cambia respecto de 
   (si la copia automática está activada) o con «Copiar» en la ventana o en el menú del icono.
 - **Canal de control**: `eco toggle-dictado` habla con la instancia por un *named pipe* local del
   usuario (`\\.\pipe\eco-…`) en lugar del socket Unix.
+- **Abrirlo de nuevo muestra la ventana**: si Eco ya está en la bandeja, volver a abrir `eco-gui.exe`
+  (o `eco.exe` sin subcomando) le pide a la instancia que muestre su ventana y termina.
+- **Iniciar con Windows**: el interruptor de **Ajustes** agrega o quita el valor `Eco` en
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, que abre `eco-gui.exe` (de la misma carpeta) oculto
+  en la bandeja al iniciar sesión. Si movés la carpeta, apagalo y volvé a prenderlo.
 - `eco install-desktop` no existe en Windows.
 
 ### Descargar el ejecutable
@@ -427,8 +432,7 @@ El job **Windows package (eco.zip)** de GitHub Actions arma `eco-windows-x86_64.
 
 Descomprimilo en una carpeta tuya, por ejemplo `%LOCALAPPDATA%\Programs\Eco`. La primera vez,
 descargá los modelos con `eco.exe models download` (unos 1,6 GB). No hay
-instalador: para que arranque con Windows, creá un acceso directo a `eco-gui.exe` en
-`shell:startup`. Como el ejecutable no está firmado, SmartScreen puede avisar al abrirlo la primera vez
+instalador: para que arranque con Windows, usá el interruptor **Iniciar con Windows** de Ajustes. Como el ejecutable no está firmado, SmartScreen puede avisar al abrirlo la primera vez
 («Más información» → «Ejecutar de todas formas»).
 
 ### Compilar en Windows
