@@ -1,6 +1,6 @@
 [package]
 name = "eco-ipc"
-description = "Unix-socket control channel: versioned protocol, single-instance server and client."
+description = "Local control channel (Unix socket, Windows named pipe): versioned protocol, single-instance server and client."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,10 @@ rust-version.workspace = true
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Named pipes through a safe API (the workspace forbids unsafe code).
+interprocess = "2.4"
 
 [dev-dependencies]
 tempfile.workspace = true
