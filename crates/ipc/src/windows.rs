@@ -23,9 +23,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use interprocess::ConnectWaitMode;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{
-    GenericNamespaced, ListenerNonblockingMode, ListenerOptions, Name, Stream,
+    ConnectOptions, GenericNamespaced, ListenerNonblockingMode, ListenerOptions, Name, Stream,
 };
 use tracing::{error, warn};
 
@@ -132,28 +133,43 @@ impl Connection {
     }
 
     /// Writes a raw line; used by tests and protocol tooling.
+    ///
+    /// A named-pipe write waits until the peer reads, so it is bounded like a read.
     pub fn write_line(&mut self, line: &str) -> Result<(), IpcError> {
-        let stream = self.stream.as_mut().ok_or(IpcError::Closed)?.get_mut();
-        stream.write_all(line.as_bytes())?;
-        stream.flush()?;
-        Ok(())
+        let bytes = line.as_bytes().to_vec();
+        self.within_timeout("eco-ipc-write", move |stream| {
+            let stream = stream.get_mut();
+            stream.write_all(&bytes)?;
+            stream.flush()?;
+            Ok(())
+        })
     }
 
     /// Reads one line, giving up after [`IO_TIMEOUT`].
     fn read_line(&mut self) -> Result<String, IpcError> {
-        let mut reader = self.stream.take().ok_or(IpcError::Closed)?;
+        self.within_timeout("eco-ipc-read", read_line_from)
+    }
+
+    /// Runs one blocking operation on the stream in a short-lived thread and
+    /// gives up after [`IO_TIMEOUT`]; the stream stays with that thread then.
+    fn within_timeout<T, F>(&mut self, name: &str, operation: F) -> Result<T, IpcError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut BufReader<Stream>) -> Result<T, IpcError> + Send + 'static,
+    {
+        let mut stream = self.stream.take().ok_or(IpcError::Closed)?;
         let (sender, receiver) = mpsc::sync_channel(1);
         thread::Builder::new()
-            .name("eco-ipc-read".into())
+            .name(name.into())
             .spawn(move || {
-                let line = read_line_from(&mut reader);
-                let _ = sender.send((reader, line));
+                let outcome = operation(&mut stream);
+                let _ = sender.send((stream, outcome));
             })
             .map_err(IpcError::Thread)?;
         match receiver.recv_timeout(IO_TIMEOUT) {
-            Ok((reader, line)) => {
-                self.stream = Some(reader);
-                line
+            Ok((stream, outcome)) => {
+                self.stream = Some(stream);
+                outcome
             }
             Err(RecvTimeoutError::Timeout) => Err(IpcError::Io(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
@@ -254,7 +270,7 @@ impl Server {
             path: path.to_path_buf(),
             source,
         };
-        if Stream::connect(name_for(path).map_err(bind_error)?).is_ok() {
+        if connect_bounded(name_for(path).map_err(bind_error)?).is_ok() {
             return Err(IpcError::AlreadyRunning(path.to_path_buf()));
         }
         let listener = ListenerOptions::new()
@@ -343,13 +359,24 @@ impl Drop for ServerHandle {
     }
 }
 
+/// Connects, waiting at most [`IO_TIMEOUT`] for a free pipe instance.
+///
+/// The default wait is unbounded (`WaitNamedPipe` forever), so a server stuck on
+/// another client would hang the caller too.
+fn connect_bounded(name: Name<'_>) -> std::io::Result<Stream> {
+    ConnectOptions::new()
+        .name(name)
+        .wait_mode(ConnectWaitMode::Timeout(IO_TIMEOUT))
+        .connect_sync()
+}
+
 /// Opens a connection to a running instance.
 pub fn connect(path: &Path) -> Result<Connection, IpcError> {
     let connect_error = |source| IpcError::Connect {
         path: path.to_path_buf(),
         source,
     };
-    let stream = Stream::connect(name_for(path).map_err(connect_error)?).map_err(connect_error)?;
+    let stream = connect_bounded(name_for(path).map_err(connect_error)?).map_err(connect_error)?;
     Connection::new(stream)
 }
 
