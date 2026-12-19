@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use eco_ipc::{IpcError, Reply, Request, Server, connect, request};
 
@@ -37,6 +37,15 @@ fn handler() -> impl FnMut(Request) -> Reply + Send + 'static {
             }
             .into(),
             detail: None,
+        },
+        // S10: a running window answers `show` without changing the session.
+        Request::Show => Reply::Ack {
+            state: if recording.load(Ordering::SeqCst) {
+                "recording"
+            } else {
+                "idle"
+            }
+            .into(),
         },
         Request::Quit => Reply::Ack {
             state: "idle".into(),
@@ -216,6 +225,53 @@ fn each_path_gets_its_own_stable_pipe() -> TestResult {
 }
 
 #[test]
+fn a_second_launch_asks_the_running_instance_to_show_its_window() -> TestResult {
+    // S10: the second launch cannot bind, so it asks the live instance to show
+    // its window and leaves. The queue of `show` requests is the observable
+    // effect on the server side.
+    let (_dir, path) = temp_socket()?;
+    let shows = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&shows);
+    let handle = Server::bind(&path)?.serve(move |request| match request {
+        Request::Show => {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Reply::Ack {
+                state: "idle".into(),
+            }
+        }
+        Request::Status => Reply::Status {
+            state: "idle".into(),
+            detail: None,
+        },
+        _ => Reply::Error {
+            message: "comando no soportado en la prueba".into(),
+        },
+    })?;
+
+    match Server::bind(&path) {
+        Err(IpcError::AlreadyRunning(reported)) => assert_eq!(reported, path),
+        Err(other) => return Err(format!("se esperaba AlreadyRunning, se obtuvo: {other}").into()),
+        Ok(_) => return Err("la segunda instancia no debe abrir un segundo canal".into()),
+    }
+    assert_eq!(
+        request(&path, &Request::Show)?,
+        Reply::Ack {
+            state: "idle".into()
+        }
+    );
+    assert_eq!(
+        shows.load(Ordering::SeqCst),
+        1,
+        "el servidor recibió «show»"
+    );
+    assert_status(&path, "idle")?;
+
+    handle.shutdown();
+    handle.join()?;
+    Ok(())
+}
+
+#[test]
 fn malformed_commands_are_rejected_and_the_server_keeps_serving() -> TestResult {
     let (_dir, path) = temp_socket()?;
     let handle = Server::bind(&path)?.serve(handler())?;
@@ -237,6 +293,22 @@ fn malformed_commands_are_rejected_and_the_server_keeps_serving() -> TestResult 
             state: "idle".into()
         }
     );
+    handle.join()?;
+    Ok(())
+}
+
+#[test]
+fn a_silent_client_does_not_block_the_server_for_ever() -> TestResult {
+    // A peer that connects and never sends a line is dropped after the I/O
+    // timeout (5 s), and the next client is served. On Windows the named pipe
+    // has no timeouts, so this proves the helper-thread read bound.
+    let (_dir, path) = temp_socket()?;
+    let handle = Server::bind(&path)?.serve(handler())?;
+    let silent = connect(&path)?;
+    std::thread::sleep(std::time::Duration::from_millis(5_500));
+    assert_status(&path, "idle")?;
+    drop(silent);
+    handle.shutdown();
     handle.join()?;
     Ok(())
 }
