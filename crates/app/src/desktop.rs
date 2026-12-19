@@ -116,7 +116,9 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+// XDG paths are Unix paths ("/datos/ana" is not absolute on Windows), and
+// `run` refuses off Linux, so these tests only run on Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
