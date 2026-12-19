@@ -12,6 +12,7 @@ use eco_core::{
     format_size,
 };
 
+use crate::autostart::Autostart;
 use crate::hotkey::{PRESETS, resolve};
 
 /// A button the user can press.
@@ -339,6 +340,9 @@ pub enum SettingsValue {
     HistoryRetention(HistoryRetention),
     /// S2: one of the [`PRESETS`] of the global shortcut, by canonical value.
     Hotkey(String),
+    /// S11: «Iniciar con Windows», written to the Run value instead of
+    /// `settings.json` (the registry is the source of truth).
+    Autostart(bool),
 }
 
 /// One selectable option inside a settings row.
@@ -390,6 +394,23 @@ pub struct SettingsRow {
     pub choices: Vec<SettingsChoice>,
     /// S11: a switch, a dropdown or segmented buttons.
     pub control: SettingsControl,
+    /// S11: a row whose control cannot be used looks switched off and ignores
+    /// presses, like «Iniciar con Windows» without `eco-gui.exe` next to Eco.
+    pub enabled: bool,
+}
+
+impl SettingsRow {
+    /// S5/S11: whether the switch of the row shows «on»: «Copiar automáticamente
+    /// al terminar» or «Iniciar con Windows» turned the one state on.
+    pub fn switch_on(&self) -> bool {
+        self.choices.iter().any(|choice| {
+            choice.selected
+                && matches!(
+                    choice.value,
+                    SettingsValue::AutoCopy(true) | SettingsValue::Autostart(true)
+                )
+        })
+    }
 }
 
 /// Number of bars of the level meter.
@@ -414,6 +435,8 @@ pub struct SettingsView {
     pub microphone_missing: bool,
     /// S6: «Audios: 381 MB», the space the manual button would free.
     pub audio_size: String,
+    /// S11: why a disabled row is disabled, as the last line of «Ajustes».
+    pub autostart_notice: Option<String>,
 }
 
 /// Computes the settings panel.
@@ -421,13 +444,16 @@ pub struct SettingsView {
 /// `cuda` and `hotkeys` are parameters, not `cfg!`s: tests check that
 /// «Aceleración» only appears in builds with CUDA support (S20) and that «Atajo
 /// global» only appears where Eco registers the shortcut itself (S2; on Linux
-/// the desktop keybinding runs `eco toggle-dictado`). `audio_usage` is the total
-/// size in bytes of the audios the manual button can delete; `None` while the
-/// driver is still measuring them.
+/// the desktop keybinding runs `eco toggle-dictado`). `autostart` is a parameter
+/// for the same reason: «Iniciar con Windows» only exists where Eco can write
+/// the Run value (S11) and shows what the registry says. `audio_usage` is the
+/// total size in bytes of the audios the manual button can delete; `None` while
+/// the driver is still measuring them.
 pub fn settings_view(
     settings: &Settings,
     cuda: bool,
     hotkeys: bool,
+    autostart: Autostart,
     devices: &[MicrophoneInfo],
     audio_usage: Option<u64>,
 ) -> SettingsView {
@@ -452,6 +478,7 @@ pub fn settings_view(
             },
         ],
         control: SettingsControl::Switch,
+        enabled: true,
     }];
 
     let mut microphone_choices = vec![SettingsChoice {
@@ -485,6 +512,7 @@ pub fn settings_view(
         choices: microphone_choices,
         // S11: the device list opens on click instead of showing every choice.
         control: SettingsControl::Dropdown,
+        enabled: true,
     });
 
     if hotkeys {
@@ -505,6 +533,7 @@ pub fn settings_view(
                 })
                 .collect(),
             control: SettingsControl::Segmented,
+            enabled: true,
         });
     }
 
@@ -521,6 +550,7 @@ pub fn settings_view(
             })
             .collect(),
         control: SettingsControl::Segmented,
+        enabled: true,
     });
 
     rows.push(SettingsRow {
@@ -536,6 +566,7 @@ pub fn settings_view(
             })
             .collect(),
         control: SettingsControl::Segmented,
+        enabled: true,
     });
 
     rows.push(SettingsRow {
@@ -551,6 +582,7 @@ pub fn settings_view(
             })
             .collect(),
         control: SettingsControl::Segmented,
+        enabled: true,
     });
 
     if cuda {
@@ -567,7 +599,65 @@ pub fn settings_view(
                 })
                 .collect(),
             control: SettingsControl::Segmented,
+            enabled: true,
         });
+    }
+
+    let mut autostart_notice = None;
+    // S11: «Iniciar con Windows» — the last row of «Dictado», which is where the
+    // other Windows-only setting («Atajo global») lives too. The registry is the
+    // source of truth, so the switch shows what Windows would run at sign-in;
+    // without `eco-gui.exe` next to Eco there is nothing to start and the row
+    // says so instead of writing a value that would fail.
+    match autostart {
+        Autostart::Unsupported => {}
+        Autostart::Available { enabled } => rows.push(SettingsRow {
+            group: SettingsGroup::Dictation,
+            label: "Iniciar con Windows".into(),
+            value: if enabled {
+                "Activado".into()
+            } else {
+                "Desactivado".into()
+            },
+            choices: vec![
+                SettingsChoice {
+                    label: "Sí".into(),
+                    value: SettingsValue::Autostart(true),
+                    selected: enabled,
+                },
+                SettingsChoice {
+                    label: "No".into(),
+                    value: SettingsValue::Autostart(false),
+                    selected: !enabled,
+                },
+            ],
+            control: SettingsControl::Switch,
+            enabled: true,
+        }),
+        Autostart::MissingExecutable => {
+            rows.push(SettingsRow {
+                group: SettingsGroup::Dictation,
+                label: "Iniciar con Windows".into(),
+                value: "No disponible".into(),
+                choices: vec![
+                    SettingsChoice {
+                        label: "Sí".into(),
+                        value: SettingsValue::Autostart(true),
+                        selected: false,
+                    },
+                    SettingsChoice {
+                        label: "No".into(),
+                        value: SettingsValue::Autostart(false),
+                        selected: false,
+                    },
+                ],
+                control: SettingsControl::Switch,
+                enabled: false,
+            });
+            autostart_notice = Some(String::from(
+                "No se encontró «eco-gui.exe» junto a Eco, así que «Iniciar con Windows» no está disponible.",
+            ));
+        }
     }
 
     SettingsView {
@@ -577,6 +667,7 @@ pub fn settings_view(
             || "Audios: calculando…".to_string(),
             |bytes| format!("Audios: {}", format_size(bytes)),
         ),
+        autostart_notice,
     }
 }
 
@@ -1110,7 +1201,14 @@ mod tests {
     #[test]
     fn settings_rows_are_grouped_as_dictado_almacenamiento_and_rendimiento() {
         // S5: three cards, in this order; «Rendimiento» only with CUDA.
-        let view = settings_view(&Settings::default(), true, false, &[], None);
+        let view = settings_view(
+            &Settings::default(),
+            true,
+            false,
+            Autostart::Unsupported,
+            &[],
+            None,
+        );
         let groups: Vec<(&str, SettingsGroup)> = view
             .rows
             .iter()
@@ -1295,11 +1393,11 @@ mod tests {
     #[test]
     fn settings_show_acceleration_only_when_built_with_cuda() {
         let settings = Settings::default();
-        let without = settings_view(&settings, false, false, &[], None);
+        let without = settings_view(&settings, false, false, Autostart::Unsupported, &[], None);
         assert!(!without.rows.iter().any(|row| row.label == "Aceleración"));
         assert_eq!(without.rows.len(), 5);
 
-        let with = settings_view(&settings, true, false, &[], None);
+        let with = settings_view(&settings, true, false, Autostart::Unsupported, &[], None);
         let acceleration = with
             .rows
             .iter()
@@ -1349,7 +1447,14 @@ mod tests {
     #[test]
     fn settings_offer_the_language_with_spanish_selected() {
         for cuda in [false, true] {
-            let view = settings_view(&Settings::default(), cuda, false, &[], None);
+            let view = settings_view(
+                &Settings::default(),
+                cuda,
+                false,
+                Autostart::Unsupported,
+                &[],
+                None,
+            );
             let language = view
                 .rows
                 .iter()
@@ -1373,7 +1478,14 @@ mod tests {
 
     #[test]
     fn settings_default_to_off_auto_copy_and_system_microphone() {
-        let view = settings_view(&Settings::default(), true, false, &[], None);
+        let view = settings_view(
+            &Settings::default(),
+            true,
+            false,
+            Autostart::Unsupported,
+            &[],
+            None,
+        );
         let auto_copy = &view.rows[0];
         assert_eq!(auto_copy.label, "Copiar automáticamente al terminar");
         assert_eq!(auto_copy.value, "Desactivado");
@@ -1395,7 +1507,14 @@ mod tests {
             microphone: Some("pipewire:mic-usb".into()),
             ..Settings::default()
         };
-        let view = settings_view(&settings, false, false, &devices, None);
+        let view = settings_view(
+            &settings,
+            false,
+            false,
+            Autostart::Unsupported,
+            &devices,
+            None,
+        );
         assert_eq!(view.rows[1].value, "Micrófono USB");
         assert!(view.rows[1].choices[1].selected);
 
@@ -1403,7 +1522,14 @@ mod tests {
             microphone: Some("pipewire:gone".into()),
             ..Settings::default()
         };
-        let view = settings_view(&unplugged, false, false, &devices, None);
+        let view = settings_view(
+            &unplugged,
+            false,
+            false,
+            Autostart::Unsupported,
+            &devices,
+            None,
+        );
         assert!(view.microphone_missing);
         assert!(view.rows[1].value.contains("no disponible"));
     }
@@ -1422,7 +1548,14 @@ mod tests {
 
     #[test]
     fn settings_offer_audio_retention_with_one_day_selected() {
-        let view = settings_view(&Settings::default(), false, false, &[], None);
+        let view = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::Unsupported,
+            &[],
+            None,
+        );
         let retention = view
             .rows
             .iter()
@@ -1450,10 +1583,24 @@ mod tests {
 
     #[test]
     fn settings_show_the_space_the_manual_button_would_free() {
-        let measured = settings_view(&Settings::default(), false, false, &[], Some(381_000_000));
+        let measured = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::Unsupported,
+            &[],
+            Some(381_000_000),
+        );
         assert_eq!(measured.audio_size, "Audios: 381 MB");
 
-        let pending = settings_view(&Settings::default(), false, false, &[], None);
+        let pending = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::Unsupported,
+            &[],
+            None,
+        );
         assert_eq!(pending.audio_size, "Audios: calculando…");
     }
 
@@ -1506,7 +1653,14 @@ mod tests {
 
     #[test]
     fn settings_offer_history_retention_with_never_selected() {
-        let view = settings_view(&Settings::default(), false, false, &[], None);
+        let view = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::Unsupported,
+            &[],
+            None,
+        );
         let retention = view
             .rows
             .iter()
@@ -1721,7 +1875,14 @@ mod tests {
     #[test]
     fn only_the_auto_copy_row_is_a_switch() {
         // Rediseño S5.
-        let view = settings_view(&Settings::default(), true, false, &[], None);
+        let view = settings_view(
+            &Settings::default(),
+            true,
+            false,
+            Autostart::Unsupported,
+            &[],
+            None,
+        );
         let switches: Vec<&str> = view
             .rows
             .iter()
@@ -1740,7 +1901,14 @@ mod tests {
             name: "Micrófono USB".into(),
             is_default: false,
         }];
-        let view = settings_view(&Settings::default(), true, false, &devices, None);
+        let view = settings_view(
+            &Settings::default(),
+            true,
+            false,
+            Autostart::Unsupported,
+            &devices,
+            None,
+        );
         let dropdowns: Vec<&str> = view
             .rows
             .iter()
@@ -1824,10 +1992,10 @@ mod tests {
     fn the_global_shortcut_row_only_appears_where_eco_registers_it() {
         // S2: Linux keeps the GNOME keybinding that runs `eco toggle-dictado`.
         let settings = Settings::default();
-        let linux = settings_view(&settings, false, false, &[], None);
+        let linux = settings_view(&settings, false, false, Autostart::Unsupported, &[], None);
         assert!(!linux.rows.iter().any(|row| row.label == "Atajo global"));
 
-        let windows = settings_view(&settings, false, true, &[], None);
+        let windows = settings_view(&settings, false, true, Autostart::Unsupported, &[], None);
         let row = windows
             .rows
             .iter()
@@ -1861,7 +2029,7 @@ mod tests {
             hotkey: "ctrl+alt+d".into(),
             ..Settings::default()
         };
-        let view = settings_view(&settings, false, true, &[], None);
+        let view = settings_view(&settings, false, true, Autostart::Unsupported, &[], None);
         let row = view
             .rows
             .iter()
@@ -1887,7 +2055,7 @@ mod tests {
             hotkey: "ctrl+alt+ñ".into(),
             ..Settings::default()
         };
-        let view = settings_view(&settings, false, true, &[], None);
+        let view = settings_view(&settings, false, true, Autostart::Unsupported, &[], None);
         let row = view
             .rows
             .iter()
@@ -1895,6 +2063,103 @@ mod tests {
             .expect("fila del atajo global");
         assert_eq!(row.value, "Ctrl+Alt+Espacio");
         assert!(row.choices[0].selected);
+    }
+
+    #[test]
+    fn the_start_with_windows_row_only_appears_where_windows_starts_eco() {
+        // S11: the Run value exists only on Windows, so Linux keeps this panel.
+        let settings = Settings::default();
+        let linux = settings_view(&settings, false, false, Autostart::Unsupported, &[], None);
+        assert!(
+            !linux
+                .rows
+                .iter()
+                .any(|row| row.label == "Iniciar con Windows")
+        );
+
+        let on = settings_view(
+            &settings,
+            false,
+            false,
+            Autostart::Available { enabled: true },
+            &[],
+            None,
+        );
+        let row = on
+            .rows
+            .iter()
+            .find(|row| row.label == "Iniciar con Windows")
+            .expect("fila de Iniciar con Windows");
+        assert_eq!(row.group, SettingsGroup::Dictation);
+        assert_eq!(row.value, "Activado");
+        assert_eq!(row.control, SettingsControl::Switch);
+        assert!(row.enabled);
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|choice| choice.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Sí", "No"]
+        );
+        assert_eq!(row.choices[0].value, SettingsValue::Autostart(true));
+        assert_eq!(row.choices[1].value, SettingsValue::Autostart(false));
+        assert!(row.choices[0].selected);
+        assert!(on.autostart_notice.is_none());
+    }
+
+    #[test]
+    fn the_start_with_windows_row_follows_the_registry_not_the_settings() {
+        // S11: the registry is the source of truth, so a value that is already
+        // gone shows the switch off.
+        let view = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::Available { enabled: false },
+            &[],
+            None,
+        );
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Iniciar con Windows")
+            .expect("fila de Iniciar con Windows");
+        assert_eq!(row.value, "Desactivado");
+        let selected: Vec<&SettingsChoice> = row
+            .choices
+            .iter()
+            .filter(|choice| choice.selected)
+            .collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].value, SettingsValue::Autostart(false));
+    }
+
+    #[test]
+    fn the_start_with_windows_row_is_disabled_without_the_window_executable() {
+        // S11: nothing to start at sign-in, so the switch is disabled and the
+        // page says why instead of writing a Run value Windows cannot start.
+        let view = settings_view(
+            &Settings::default(),
+            false,
+            false,
+            Autostart::MissingExecutable,
+            &[],
+            None,
+        );
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Iniciar con Windows")
+            .expect("fila de Iniciar con Windows");
+        assert!(!row.enabled);
+        assert_eq!(row.value, "No disponible");
+        assert!(row.choices.iter().all(|choice| !choice.selected));
+        assert_eq!(
+            view.autostart_notice.as_deref(),
+            Some(
+                "No se encontró «eco-gui.exe» junto a Eco, así que «Iniciar con Windows» no está disponible."
+            )
+        );
     }
 
     #[test]

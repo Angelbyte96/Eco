@@ -22,6 +22,7 @@ use gpui::{
 
 use tracing::{error, info, warn};
 
+use crate::autostart::Autostart;
 use crate::editor::TextEditor;
 use crate::hotkey::Feedback;
 use crate::platform::{Clipboard, Notifier, clipboard, notifier};
@@ -333,6 +334,12 @@ struct DictationView {
     /// S2: notice about the global shortcut, shown in «Ajustes». Stays empty
     /// off Windows, where the shortcut belongs to the desktop.
     hotkey_feedback: Feedback,
+    /// S11: what «Iniciar con Windows» shows, read from the registry itself and
+    /// refreshed after every change.
+    autostart: Autostart,
+    /// S11: why the last change of «Iniciar con Windows» failed, shown in
+    /// «Ajustes»; a failure never closes the window.
+    autostart_notice: Option<String>,
     /// S14: the box of the dropdown field, recorded while it is laid out, so a
     /// press on it is never mistaken for a press outside the open list.
     dropdown_field_area: TextArea,
@@ -384,6 +391,8 @@ impl DictationView {
             delete_modal: None,
             open_dropdown: None,
             hotkey_feedback: Feedback::default(),
+            autostart: crate::autostart::current(),
+            autostart_notice: None,
             dropdown_field_area: TextArea::default(),
             hovered_control: None,
             tray: channels.tray,
@@ -602,8 +611,16 @@ impl DictationView {
         cx.notify();
     }
 
-    fn apply_settings(&mut self, value: SettingsValue) {
+    fn apply_settings(&mut self, value: SettingsValue, cx: &mut Context<Self>) {
+        // S11: «Iniciar con Windows» is not a `settings.json` value; the registry
+        // value is written or removed here and its state is read back.
+        if let SettingsValue::Autostart(enabled) = value {
+            self.set_autostart(enabled, cx);
+            return;
+        }
         let command = match value {
+            // S11: handled above, before any driver command.
+            SettingsValue::Autostart(_) => return,
             SettingsValue::AutoCopy(enabled) => DriverCommand::SetAutoCopy(enabled),
             SettingsValue::Microphone(id) => DriverCommand::SetMicrophone(id),
             SettingsValue::Acceleration(acceleration) => {
@@ -618,6 +635,24 @@ impl DictationView {
         };
         info!(?command, "cambio de ajustes");
         let _ = self.commands.send(command);
+    }
+
+    /// S11: a press on «Iniciar con Windows». The registry is written or the
+    /// value removed, and the switch then shows what the registry holds; a
+    /// failure keeps the previous state and explains itself in «Ajustes».
+    fn set_autostart(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        info!(enabled, "cambio de inicio con Windows");
+        match crate::autostart::set(enabled) {
+            Ok(()) => self.autostart_notice = None,
+            Err(err) => {
+                warn!(error = %err, "no se pudo cambiar el inicio con Windows");
+                self.autostart_notice = Some(crate::autostart::failed_notice(&err));
+            }
+        }
+        // The registry answers what the switch shows, never the setting we meant
+        // to apply: a value Windows kept refusing reads back as off (S11).
+        self.autostart = crate::autostart::current();
+        cx.notify();
     }
 
     /// S12: writes the editor text back to the current history entry.
@@ -2029,6 +2064,8 @@ impl DictationView {
             self.cuda,
             // S2: only Windows has a shortcut for Eco to register itself.
             cfg!(windows),
+            // S11: only Windows starts Eco from the registry's Run key.
+            self.autostart,
             &self.state.devices,
             self.state.audio_usage,
         );
@@ -2041,6 +2078,14 @@ impl DictationView {
                     .text_color(rgb(0xf5d36b))
                     .child(notice.to_string()),
             );
+        }
+        // S11: the same line explains a Run value that could not be written and
+        // the row that cannot be switched on without `eco-gui.exe`.
+        for notice in [self.autostart_notice.clone(), view.autostart_notice.clone()]
+            .into_iter()
+            .flatten()
+        {
+            column = column.child(div().text_sm().text_color(rgb(0xf5d36b)).child(notice));
         }
         for group in SettingsGroup::ALL {
             let rows: Vec<(usize, &SettingsRow)> = view
@@ -2160,17 +2205,22 @@ impl DictationView {
         element.into_any_element()
     }
 
-    /// S5: the two-state switch of «Copiar automáticamente al terminar».
+    /// S5: the two-state switch of «Copiar automáticamente al terminar» and of
+    /// «Iniciar con Windows» (S11). A disabled row keeps the knob off and
+    /// ignores presses, like the switch without a window executable.
     fn switch_control(
         &self,
         row_index: usize,
         row: &SettingsRow,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let on = row
+        let on = row.switch_on();
+        // The value the switch applies: the choice it is not showing right now.
+        let next = row
             .choices
             .iter()
-            .any(|choice| choice.selected && choice.value == SettingsValue::AutoCopy(true));
+            .find(|choice| !choice.selected)
+            .map(|choice| choice.value.clone());
         let knob = div().size(px(18.)).rounded_full().bg(if on {
             palette::on_accent()
         } else {
@@ -2187,15 +2237,21 @@ impl DictationView {
             .flex()
             .flex_row()
             .items_center()
-            .cursor_pointer()
-            .on_mouse_up(
+            .cursor_pointer();
+        let switch = if row.enabled {
+            switch.on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
-                    this.apply_settings(SettingsValue::AutoCopy(!on));
+                    if let Some(value) = next.clone() {
+                        this.apply_settings(value, cx);
+                    }
                     cx.notify();
                 }),
             )
-            .child(knob);
+        } else {
+            switch.opacity(0.4)
+        };
+        let switch = switch.child(knob);
         let switch = if on {
             switch
                 .justify_end()
@@ -2241,7 +2297,7 @@ impl DictationView {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseUpEvent, _window, cx| {
-                        this.apply_settings(value.clone());
+                        this.apply_settings(value.clone(), cx);
                         cx.notify();
                     }),
                 )
@@ -2406,7 +2462,7 @@ impl DictationView {
 
     /// S11: choosing an option applies it and closes the list.
     fn choose_dropdown(&mut self, value: SettingsValue, cx: &mut Context<Self>) {
-        self.apply_settings(value);
+        self.apply_settings(value, cx);
         self.open_dropdown = None;
         cx.notify();
     }
