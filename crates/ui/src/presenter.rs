@@ -12,6 +12,8 @@ use eco_core::{
     format_size,
 };
 
+use crate::hotkey::{PRESETS, resolve};
+
 /// A button the user can press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -335,6 +337,8 @@ pub enum SettingsValue {
     Language(Language),
     Retention(AudioRetention),
     HistoryRetention(HistoryRetention),
+    /// S2: one of the [`PRESETS`] of the global shortcut, by canonical value.
+    Hotkey(String),
 }
 
 /// One selectable option inside a settings row.
@@ -414,11 +418,16 @@ pub struct SettingsView {
 
 /// Computes the settings panel.
 ///
-/// `audio_usage` is the total size in bytes of the audios the manual button can
-/// delete; `None` while the driver is still measuring them.
+/// `cuda` and `hotkeys` are parameters, not `cfg!`s: tests check that
+/// «Aceleración» only appears in builds with CUDA support (S20) and that «Atajo
+/// global» only appears where Eco registers the shortcut itself (S2; on Linux
+/// the desktop keybinding runs `eco toggle-dictado`). `audio_usage` is the total
+/// size in bytes of the audios the manual button can delete; `None` while the
+/// driver is still measuring them.
 pub fn settings_view(
     settings: &Settings,
     cuda: bool,
+    hotkeys: bool,
     devices: &[MicrophoneInfo],
     audio_usage: Option<u64>,
 ) -> SettingsView {
@@ -477,6 +486,27 @@ pub fn settings_view(
         // S11: the device list opens on click instead of showing every choice.
         control: SettingsControl::Dropdown,
     });
+
+    if hotkeys {
+        // S2: presets instead of key capture, so the row reuses the segmented
+        // control and nothing has to swallow keys from the window. An
+        // unreadable stored value shows the default it falls back to.
+        let current = resolve(&settings.hotkey).shortcut;
+        rows.push(SettingsRow {
+            group: SettingsGroup::Dictation,
+            label: "Atajo global".into(),
+            value: current.label(),
+            choices: PRESETS
+                .iter()
+                .map(|preset| SettingsChoice {
+                    label: preset.label.into(),
+                    value: SettingsValue::Hotkey(preset.value.to_string()),
+                    selected: current.value() == preset.value,
+                })
+                .collect(),
+            control: SettingsControl::Segmented,
+        });
+    }
 
     rows.push(SettingsRow {
         group: SettingsGroup::Dictation,
@@ -1080,7 +1110,7 @@ mod tests {
     #[test]
     fn settings_rows_are_grouped_as_dictado_almacenamiento_and_rendimiento() {
         // S5: three cards, in this order; «Rendimiento» only with CUDA.
-        let view = settings_view(&Settings::default(), true, &[], None);
+        let view = settings_view(&Settings::default(), true, false, &[], None);
         let groups: Vec<(&str, SettingsGroup)> = view
             .rows
             .iter()
@@ -1265,11 +1295,11 @@ mod tests {
     #[test]
     fn settings_show_acceleration_only_when_built_with_cuda() {
         let settings = Settings::default();
-        let without = settings_view(&settings, false, &[], None);
+        let without = settings_view(&settings, false, false, &[], None);
         assert!(!without.rows.iter().any(|row| row.label == "Aceleración"));
         assert_eq!(without.rows.len(), 5);
 
-        let with = settings_view(&settings, true, &[], None);
+        let with = settings_view(&settings, true, false, &[], None);
         let acceleration = with
             .rows
             .iter()
@@ -1319,7 +1349,7 @@ mod tests {
     #[test]
     fn settings_offer_the_language_with_spanish_selected() {
         for cuda in [false, true] {
-            let view = settings_view(&Settings::default(), cuda, &[], None);
+            let view = settings_view(&Settings::default(), cuda, false, &[], None);
             let language = view
                 .rows
                 .iter()
@@ -1343,7 +1373,7 @@ mod tests {
 
     #[test]
     fn settings_default_to_off_auto_copy_and_system_microphone() {
-        let view = settings_view(&Settings::default(), true, &[], None);
+        let view = settings_view(&Settings::default(), true, false, &[], None);
         let auto_copy = &view.rows[0];
         assert_eq!(auto_copy.label, "Copiar automáticamente al terminar");
         assert_eq!(auto_copy.value, "Desactivado");
@@ -1365,7 +1395,7 @@ mod tests {
             microphone: Some("pipewire:mic-usb".into()),
             ..Settings::default()
         };
-        let view = settings_view(&settings, false, &devices, None);
+        let view = settings_view(&settings, false, false, &devices, None);
         assert_eq!(view.rows[1].value, "Micrófono USB");
         assert!(view.rows[1].choices[1].selected);
 
@@ -1373,7 +1403,7 @@ mod tests {
             microphone: Some("pipewire:gone".into()),
             ..Settings::default()
         };
-        let view = settings_view(&unplugged, false, &devices, None);
+        let view = settings_view(&unplugged, false, false, &devices, None);
         assert!(view.microphone_missing);
         assert!(view.rows[1].value.contains("no disponible"));
     }
@@ -1392,7 +1422,7 @@ mod tests {
 
     #[test]
     fn settings_offer_audio_retention_with_one_day_selected() {
-        let view = settings_view(&Settings::default(), false, &[], None);
+        let view = settings_view(&Settings::default(), false, false, &[], None);
         let retention = view
             .rows
             .iter()
@@ -1420,10 +1450,10 @@ mod tests {
 
     #[test]
     fn settings_show_the_space_the_manual_button_would_free() {
-        let measured = settings_view(&Settings::default(), false, &[], Some(381_000_000));
+        let measured = settings_view(&Settings::default(), false, false, &[], Some(381_000_000));
         assert_eq!(measured.audio_size, "Audios: 381 MB");
 
-        let pending = settings_view(&Settings::default(), false, &[], None);
+        let pending = settings_view(&Settings::default(), false, false, &[], None);
         assert_eq!(pending.audio_size, "Audios: calculando…");
     }
 
@@ -1476,7 +1506,7 @@ mod tests {
 
     #[test]
     fn settings_offer_history_retention_with_never_selected() {
-        let view = settings_view(&Settings::default(), false, &[], None);
+        let view = settings_view(&Settings::default(), false, false, &[], None);
         let retention = view
             .rows
             .iter()
@@ -1691,7 +1721,7 @@ mod tests {
     #[test]
     fn only_the_auto_copy_row_is_a_switch() {
         // Rediseño S5.
-        let view = settings_view(&Settings::default(), true, &[], None);
+        let view = settings_view(&Settings::default(), true, false, &[], None);
         let switches: Vec<&str> = view
             .rows
             .iter()
@@ -1710,7 +1740,7 @@ mod tests {
             name: "Micrófono USB".into(),
             is_default: false,
         }];
-        let view = settings_view(&Settings::default(), true, &devices, None);
+        let view = settings_view(&Settings::default(), true, false, &devices, None);
         let dropdowns: Vec<&str> = view
             .rows
             .iter()
@@ -1788,6 +1818,83 @@ mod tests {
             view.copy_confirmed,
             "rediseño S8: the button shows the animated check"
         );
+    }
+
+    #[test]
+    fn the_global_shortcut_row_only_appears_where_eco_registers_it() {
+        // S2: Linux keeps the GNOME keybinding that runs `eco toggle-dictado`.
+        let settings = Settings::default();
+        let linux = settings_view(&settings, false, false, &[], None);
+        assert!(!linux.rows.iter().any(|row| row.label == "Atajo global"));
+
+        let windows = settings_view(&settings, false, true, &[], None);
+        let row = windows
+            .rows
+            .iter()
+            .find(|row| row.label == "Atajo global")
+            .expect("fila del atajo global");
+        assert_eq!(row.group, SettingsGroup::Dictation);
+        assert_eq!(row.value, "Ctrl+Alt+Espacio");
+        assert_eq!(row.control, SettingsControl::Segmented);
+        assert_eq!(
+            row.choices
+                .iter()
+                .map(|choice| choice.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Ctrl+Alt+Espacio",
+                "Ctrl+Shift+Espacio",
+                "Ctrl+Alt+D",
+                "Win+Alt+Espacio"
+            ]
+        );
+        assert_eq!(
+            row.choices[0].value,
+            SettingsValue::Hotkey("ctrl+alt+space".into())
+        );
+        assert!(row.choices[0].selected);
+    }
+
+    #[test]
+    fn the_global_shortcut_row_selects_the_stored_combination() {
+        let settings = Settings {
+            hotkey: "ctrl+alt+d".into(),
+            ..Settings::default()
+        };
+        let view = settings_view(&settings, false, true, &[], None);
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Atajo global")
+            .expect("fila del atajo global");
+        assert_eq!(row.value, "Ctrl+Alt+D");
+        let selected: Vec<&SettingsChoice> = row
+            .choices
+            .iter()
+            .filter(|choice| choice.selected)
+            .collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            selected[0].value,
+            SettingsValue::Hotkey("ctrl+alt+d".into())
+        );
+    }
+
+    #[test]
+    fn an_unreadable_shortcut_falls_back_to_the_default_in_the_row() {
+        // S2: a hand-edited settings.json never leaves the row empty.
+        let settings = Settings {
+            hotkey: "ctrl+alt+ñ".into(),
+            ..Settings::default()
+        };
+        let view = settings_view(&settings, false, true, &[], None);
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.label == "Atajo global")
+            .expect("fila del atajo global");
+        assert_eq!(row.value, "Ctrl+Alt+Espacio");
+        assert!(row.choices[0].selected);
     }
 
     #[test]

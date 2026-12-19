@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod editor;
+pub mod hotkey;
 pub mod platform;
 pub mod presenter;
 pub mod tray;

@@ -297,6 +297,9 @@ impl Driver {
             DriverCommand::SetHistoryRetention(retention) => {
                 self.update_settings(|settings| settings.history_retention = retention);
             }
+            DriverCommand::SetHotkey(hotkey) => {
+                self.update_settings(|settings| settings.hotkey = hotkey);
+            }
             DriverCommand::DeleteHistory(cleanup) => self.cleanup_history(cleanup),
             DriverCommand::DeleteAudios => self.cleanup_now(CleanupMode::Manual),
             DriverCommand::LoadAudioUsage => self.refresh_audio_usage(),
@@ -3068,6 +3071,29 @@ mod tests {
             .handle_command(DriverCommand::SetRetention(AudioRetention::ThirtyDays));
         let saved = Settings::load(&h.driver.paths.settings_file).settings;
         assert_eq!(saved.audio_retention, AudioRetention::ThirtyDays);
+        h.finish();
+    }
+
+    #[test]
+    fn changing_the_hotkey_persists_it_and_leaves_the_rest_alone() {
+        // S2: «Ajustes» changes only the global shortcut; the other settings
+        // keep their values on disk and in memory.
+        let mut h = Harness::new("hotkey");
+        h.driver.settings.auto_copy = true;
+        h.driver.settings.audio_retention = AudioRetention::SevenDays;
+        h.driver
+            .settings
+            .save(&h.driver.paths.settings_file)
+            .expect("guardar ajustes");
+
+        h.driver
+            .handle_command(DriverCommand::SetHotkey("ctrl+shift+space".into()));
+
+        let saved = Settings::load(&h.driver.paths.settings_file).settings;
+        assert_eq!(saved.hotkey, "ctrl+shift+space");
+        assert!(saved.auto_copy);
+        assert_eq!(saved.audio_retention, AudioRetention::SevenDays);
+        assert_eq!(h.driver.settings.hotkey, "ctrl+shift+space");
         h.finish();
     }
 }
