@@ -5,13 +5,16 @@
 //! and the ARGB32 conversion. The ksni callbacks only send on channels: doing
 //! anything blocking there would freeze the menu GNOME Shell is drawing.
 //!
-//! The StatusNotifierItem (ksni) only exists on Linux; elsewhere [`start`]
-//! answers `None` until that platform has its own indicator, and the window
-//! stays visible instead.
+//! The StatusNotifierItem (ksni) only exists on Linux. Windows has its own
+//! notification-area icon in [`windows`] (S7) that reuses the same pure logic;
+//! on any other system [`start`] answers `None` and the window stays visible
+//! instead.
 
+#[cfg(not(windows))]
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 use std::thread;
+#[cfg(not(windows))]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -24,9 +27,14 @@ use ksni::blocking::TrayMethods;
 use resvg::{tiny_skia, usvg};
 #[cfg(target_os = "linux")]
 use tracing::info;
+#[cfg(not(windows))]
 use tracing::warn;
 
 use crate::presenter::UiSection;
+
+/// The notification-area icon on Windows (S7).
+#[cfg(windows)]
+pub mod windows;
 
 /// How long each animation frame stays on screen while transcribing (S2).
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(150);
@@ -456,6 +464,16 @@ pub fn icon_svg(kind: IconKind, frame: usize) -> String {
         .replace("{{DOT}}", dot)
 }
 
+/// Recovers one colour channel from its premultiplied value.
+fn unpremultiply(channel: u8, alpha: u8) -> u8 {
+    if alpha == 0 {
+        0
+    } else {
+        let scaled = u16::from(channel) * 255 + u16::from(alpha) / 2;
+        (scaled / u16::from(alpha)).min(255) as u8
+    }
+}
+
 /// Converts the premultiplied RGBA output of tiny-skia to ARGB32 network order.
 ///
 /// The StatusNotifierItem spec orders the bytes as alpha, red, green, blue and
@@ -465,21 +483,39 @@ pub fn to_argb32(premultiplied_rgba: &[u8]) -> Vec<u8> {
     let (pixels, _) = premultiplied_rgba.as_chunks::<4>();
     for pixel in pixels {
         let alpha = pixel[3];
-        let colour = |channel: u8| -> u8 {
-            if alpha == 0 {
-                0
-            } else {
-                let scaled = u16::from(channel) * 255 + u16::from(alpha) / 2;
-                (scaled / u16::from(alpha)).min(255) as u8
-            }
-        };
-        argb.extend_from_slice(&[alpha, colour(pixel[0]), colour(pixel[1]), colour(pixel[2])]);
+        argb.extend_from_slice(&[
+            alpha,
+            unpremultiply(pixel[0], alpha),
+            unpremultiply(pixel[1], alpha),
+            unpremultiply(pixel[2], alpha),
+        ]);
     }
     argb
 }
 
-/// Renders an SVG to `size` × `size` ARGB32 pixels; `None` if it cannot be parsed.
-pub fn render_argb32(svg: &str, size: i32) -> Option<Vec<u8>> {
+/// Converts the premultiplied RGBA output of tiny-skia to straight RGBA.
+///
+/// Windows icons (`tray_icon::Icon::from_rgba`) take the colour already
+/// un-premultiplied, in red, green, blue, alpha order.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn to_straight_rgba(premultiplied_rgba: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(premultiplied_rgba.len());
+    let (pixels, _) = premultiplied_rgba.as_chunks::<4>();
+    for pixel in pixels {
+        let alpha = pixel[3];
+        rgba.extend_from_slice(&[
+            unpremultiply(pixel[0], alpha),
+            unpremultiply(pixel[1], alpha),
+            unpremultiply(pixel[2], alpha),
+            alpha,
+        ]);
+    }
+    rgba
+}
+
+/// Draws an SVG into a `size` × `size` premultiplied pixmap; `None` if it
+/// cannot be parsed.
+fn render_pixmap(svg: &str, size: i32) -> Option<tiny_skia::Pixmap> {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
     let side = size.max(1) as u32;
     let source = tree.size();
@@ -492,7 +528,19 @@ pub fn render_argb32(svg: &str, size: i32) -> Option<Vec<u8>> {
         side as f32 / source.height(),
     );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
-    Some(to_argb32(pixmap.data()))
+    Some(pixmap)
+}
+
+/// Renders an SVG to `size` × `size` ARGB32 pixels; `None` if it cannot be parsed.
+pub fn render_argb32(svg: &str, size: i32) -> Option<Vec<u8>> {
+    Some(to_argb32(render_pixmap(svg, size)?.data()))
+}
+
+/// Renders an SVG to `size` × `size` straight RGBA pixels; `None` if it cannot
+/// be parsed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn render_rgba(svg: &str, size: i32) -> Option<Vec<u8>> {
+    Some(to_straight_rgba(render_pixmap(svg, size)?.data()))
 }
 
 /// The pixmaps for one frame of `kind`, one per size in [`ICON_SIZES`].
@@ -562,6 +610,48 @@ pub fn menu_entries(state: &DictationState) -> Vec<MenuEntry> {
     ]
 }
 
+/// Stable id of a menu line, so a menu event maps back to its action.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_id(action: MenuAction) -> &'static str {
+    match action {
+        MenuAction::Toggle => "eco.toggle",
+        MenuAction::OpenTranscript => "eco.transcript",
+        MenuAction::Copy => "eco.copy",
+        MenuAction::OpenHistory => "eco.history",
+        MenuAction::OpenSettings => "eco.settings",
+        MenuAction::Quit => "eco.quit",
+    }
+}
+
+/// The action behind a menu id; `None` for an id Eco never gave.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_action(id: &str) -> Option<MenuAction> {
+    [
+        MenuAction::Toggle,
+        MenuAction::OpenTranscript,
+        MenuAction::Copy,
+        MenuAction::OpenHistory,
+        MenuAction::OpenSettings,
+        MenuAction::Quit,
+    ]
+    .into_iter()
+    .find(|&action| menu_id(action) == id)
+}
+
+/// What a menu line asks of the window; `None` for the toggle, which goes to the
+/// driver instead.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn menu_ui_command(action: MenuAction) -> Option<UiCommand> {
+    match action {
+        MenuAction::Toggle => None,
+        MenuAction::OpenTranscript => Some(UiCommand::OpenTranscript),
+        MenuAction::Copy => Some(UiCommand::Copy),
+        MenuAction::OpenHistory => Some(UiCommand::OpenHistory),
+        MenuAction::OpenSettings => Some(UiCommand::OpenSettings),
+        MenuAction::Quit => Some(UiCommand::Quit),
+    }
+}
+
 /// Starts the indicator on its own thread (S2/S3).
 ///
 /// Returns `None` when the desktop has no StatusNotifierItem watcher (for
@@ -601,8 +691,15 @@ pub fn start(commands: Sender<DriverCommand>, ui: Sender<UiCommand>) -> Option<T
     })
 }
 
+/// The notification-area icon (S7); must run on the thread that pumps the
+/// window messages, which for Eco is the main thread GPUI runs on.
+#[cfg(windows)]
+pub fn start(commands: Sender<DriverCommand>, ui: Sender<UiCommand>) -> Option<TrayHandle> {
+    windows::start(commands, ui)
+}
+
 /// No indicator on this platform yet: the window stays visible.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn start(_commands: Sender<DriverCommand>, _ui: Sender<UiCommand>) -> Option<TrayHandle> {
     warn!("este sistema todavía no tiene icono en la bandeja; la ventana queda visible");
     None
@@ -820,6 +917,7 @@ fn log_icon(logged: Option<IconKind>, kind: IconKind) -> Option<IconKind> {
 #[derive(Clone)]
 pub struct TrayHandle {
     updates: Sender<TrayUpdate>,
+    #[cfg(not(windows))]
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
@@ -832,15 +930,22 @@ impl TrayHandle {
     /// Stops the indicator and waits for its thread («Salir», S5).
     pub fn shutdown(&self) {
         let _ = self.updates.send(TrayUpdate::Stop);
-        let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(thread) = thread {
-            let _ = thread.join();
+        #[cfg(not(windows))]
+        {
+            let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(thread) = thread {
+                let _ = thread.join();
+            }
         }
+        // The icon lives on the main thread: dropping it there removes it from
+        // the notification area right away, even if the GPUI loop already ended.
+        #[cfg(windows)]
+        windows::remove_icon();
     }
 }
 
 /// What the tray thread receives.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 enum TrayUpdate {
     State(DictationState),
     Stop,
@@ -1053,6 +1158,100 @@ mod tests {
             pixel[1] >= 254 && pixel[2] >= 254 && pixel[3] >= 254,
             "{pixel:?}"
         );
+    }
+
+    #[test]
+    fn straight_rgba_keeps_opaque_pixels_in_rgba_order() {
+        let rgba = to_straight_rgba(&[255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(rgba, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn straight_rgba_unpremultiplies_translucent_pixels() {
+        let rgba = to_straight_rgba(&[128, 128, 128, 128]);
+        assert_eq!(rgba[3], 128);
+        assert!(rgba[..3].iter().all(|&c| c >= 254), "{rgba:?}");
+        // A fully transparent pixel has no colour at all.
+        assert_eq!(to_straight_rgba(&[10, 20, 30, 0]), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn straight_rgba_and_argb32_describe_the_same_pixels() {
+        let svg = icon_svg(IconKind::Recording, 0);
+        let rgba = render_rgba(&svg, 32).expect("rgba");
+        let argb = render_argb32(&svg, 32).expect("argb");
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        assert_eq!(rgba.len(), argb.len());
+        let (straight_pixels, _) = rgba.as_chunks::<4>();
+        let (network_pixels, _) = argb.as_chunks::<4>();
+        for (straight, network) in straight_pixels.iter().zip(network_pixels) {
+            assert_eq!(
+                [straight[3], straight[0], straight[1], straight[2]],
+                [network[0], network[1], network[2], network[3]]
+            );
+        }
+        // The glyph is drawn: something opaque exists, and so does transparency.
+        assert!(straight_pixels.iter().any(|pixel| pixel[3] == 255));
+        assert!(straight_pixels.iter().any(|pixel| pixel[3] == 0));
+    }
+
+    #[test]
+    fn a_half_transparent_svg_keeps_its_straight_colour() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2"><rect width="2" height="2" fill="#ffffff" fill-opacity="0.5"/></svg>"##;
+        let rgba = render_rgba(svg, 2).expect("render");
+        assert!((127..=128).contains(&rgba[3]), "{rgba:?}");
+        assert!(rgba[..3].iter().all(|&c| c >= 254), "{rgba:?}");
+        assert_eq!(render_rgba("not an svg", 2), None);
+    }
+
+    #[test]
+    fn menu_ids_round_trip_for_every_action() {
+        let actions = [
+            MenuAction::Toggle,
+            MenuAction::OpenTranscript,
+            MenuAction::Copy,
+            MenuAction::OpenHistory,
+            MenuAction::OpenSettings,
+            MenuAction::Quit,
+        ];
+        let mut seen = Vec::new();
+        for action in actions {
+            let id = menu_id(action);
+            assert_eq!(menu_action(id), Some(action), "{id}");
+            assert!(!seen.contains(&id), "id repetido: {id}");
+            seen.push(id);
+        }
+        assert_eq!(menu_action("desconocido"), None);
+        assert_eq!(menu_action(""), None);
+    }
+
+    #[test]
+    fn every_menu_line_has_an_id() {
+        let entries = menu_entries(&ready("hola"));
+        for entry in entries {
+            if let MenuEntry::Item { action, .. } = entry {
+                assert_eq!(menu_action(menu_id(action)), Some(action));
+            }
+        }
+    }
+
+    #[test]
+    fn menu_actions_send_the_same_ui_commands_as_the_indicator() {
+        assert_eq!(menu_ui_command(MenuAction::Toggle), None);
+        assert_eq!(
+            menu_ui_command(MenuAction::OpenTranscript),
+            Some(UiCommand::OpenTranscript)
+        );
+        assert_eq!(menu_ui_command(MenuAction::Copy), Some(UiCommand::Copy));
+        assert_eq!(
+            menu_ui_command(MenuAction::OpenHistory),
+            Some(UiCommand::OpenHistory)
+        );
+        assert_eq!(
+            menu_ui_command(MenuAction::OpenSettings),
+            Some(UiCommand::OpenSettings)
+        );
+        assert_eq!(menu_ui_command(MenuAction::Quit), Some(UiCommand::Quit));
     }
 
     #[cfg(target_os = "linux")]

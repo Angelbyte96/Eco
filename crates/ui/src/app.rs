@@ -174,6 +174,13 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
                     cx,
                 )
             });
+            // S7: the notification-area icon lives on this thread, so its
+            // animation and state changes are applied by a foreground task.
+            #[cfg(windows)]
+            if tray.is_some() {
+                cx.spawn(async move |cx| crate::tray::windows::drive(cx).await)
+                    .detach();
+            }
             let mut shell = Shell {
                 view,
                 window: None,
