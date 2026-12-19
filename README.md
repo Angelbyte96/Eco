@@ -70,7 +70,8 @@ cargo test --workspace --locked
 ```
 
 Estos mismos tres chequeos (formato, clippy y tests) corren en GitHub Actions en cada PR y en cada push a
-`main`, sobre Ubuntu 24.04 (`.github/workflows/ci.yml`). `--locked` hace fallar el build si `Cargo.lock` no
+`main`, sobre Ubuntu 24.04 (`.github/workflows/ci.yml`). Clippy y los tests corren también en Windows
+(job «Windows (clippy, test)»; ver [Windows](#windows)). `--locked` hace fallar el build si `Cargo.lock` no
 está al día, igual que en CI. Los tests que necesitan un micrófono real o los
 modelos de Whisper descargados están marcados con `#[ignore]` y no corren ahí. La feature `cuda` tampoco se
 prueba en CI: los runners no tienen GPU.
@@ -401,7 +402,53 @@ Probalo a mano, en orden:
 7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
    en segundo plano sin congelar la ventana.
 
+## Windows
+
+Eco también corre en Windows 10/11 (x86_64), en CPU. Lo que cambia respecto de Linux:
+
+- **Atajo global**: Eco registra su propio atajo, **Ctrl+Alt+Espacio** por defecto, y se cambia en
+  **Ajustes**. No hace falta configurar nada en el sistema.
+- **Icono en el área de notificación** (junto al reloj): los mismos estados y el mismo menú que en
+  Linux. El clic izquierdo abre la ventana y el derecho, el menú.
+- **Notificación**: Windows no permite el botón «Copiar» en la notificación; el texto se copia solo
+  (si la copia automática está activada) o con «Copiar» en la ventana o en el menú del icono.
+- **Canal de control**: `eco toggle-dictado` habla con la instancia por un *named pipe* local del
+  usuario (`\\.\pipe\eco-…`) en lugar del socket Unix.
+- `eco install-desktop` no existe en Windows.
+
+### Descargar el ejecutable
+
+El job **Windows package (eco.zip)** de GitHub Actions arma `eco-windows-x86_64.zip` en cada push a
+`main`, y en una rama al lanzarlo a mano (Actions → CI → *Run workflow*, o
+`gh workflow run ci.yml --ref <rama>`). El zip queda como artefacto de la corrida durante 30 días y trae:
+
+- `eco-gui.exe`: la ventana, sin consola. Es el que se abre con doble clic o se ancla al menú Inicio.
+- `eco.exe`: la línea de comandos (`eco models download`, `eco transcribe`, `eco toggle-dictado`…).
+
+Descomprimilo en una carpeta tuya, por ejemplo `%LOCALAPPDATA%\Programs\Eco`. La primera vez,
+descargá los modelos con `eco.exe models download` (unos 1,6 GB). No hay
+instalador: para que arranque con Windows, creá un acceso directo a `eco-gui.exe` en
+`shell:startup`. Como el ejecutable no está firmado, SmartScreen puede avisar al abrirlo la primera vez
+(«Más información» → «Ejecutar de todas formas»).
+
+### Compilar en Windows
+
+Hace falta Rust (rustup), **Visual Studio Build Tools** con «Desarrollo para el escritorio con C++»,
+**CMake** y **LLVM** (para `libclang`):
+
+```powershell
+winget install Rustlang.Rustup Kitware.CMake LLVM.LLVM
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+cargo build --release -p eco
+```
+
+Los ejecutables quedan en `target\release\` (`eco.exe` y `eco-gui.exe`).
+
 ## Datos
+
+En Windows las mismas carpetas están bajo `%APPDATA%\eco\` (`data\` para grabaciones, modelos,
+historial y registro; `config\` para los ajustes), y el canal de control es un *named pipe* en lugar del socket.
 
 | Qué | Dónde |
 |---|---|
