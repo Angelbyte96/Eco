@@ -15,15 +15,17 @@ pub trait Clipboard: Send + Sync {
 /// On Linux the process that copied must stay alive as the selection owner to
 /// serve later pastes; dropping the `arboard::Clipboard` right after
 /// `set_text` can clear the selection. One handle therefore lives for the
-/// whole process, shared by the window and the notification action.
+/// whole process, shared by the window and the notification action. Windows
+/// keeps the copied text after the handle is gone and arboard only opens the
+/// clipboard during each call, so sharing the handle there is harmless.
 pub struct SystemClipboard;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 static OWNER: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
 
 impl Clipboard for SystemClipboard {
     fn set_text(&self, text: &str) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let mut owner = OWNER
                 .lock()
@@ -41,7 +43,7 @@ impl Clipboard for SystemClipboard {
                 .set_text(text)
                 .map_err(|err| format!("no se pudo copiar al portapapeles: {err}"))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = text;
             Err("el portapapeles todavía no está implementado en este sistema".into())

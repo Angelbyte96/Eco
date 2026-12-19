@@ -28,6 +28,9 @@ ksni = { version = "0.3.9", features = ["blocking"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
+# Clipboard and toast notifications (T4); toasts have no actions on Windows.
+arboard = "3.7"
+notify-rust = "4.19"
 # Notification-area icon and its menu (S7). Safe API over Win32 (the workspace
 # forbids `unsafe`); `libappindicator` is Linux-only and stays off.
 tray-icon = { version = "0.28", default-features = false }

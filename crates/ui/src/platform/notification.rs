@@ -4,6 +4,10 @@
 //! supports an inline action button. Showing and waiting for the action can
 //! block, so every notification runs on its own thread and the UI/driver thread
 //! never waits. A missing daemon only logs a warning.
+//!
+//! On Windows `notify-rust` shows a toast. Toasts there have no action
+//! callback, so it only announces the transcript; auto-copy and the window's
+//! «Copiar» still copy it.
 
 /// Announces a finished transcript.
 pub trait Notifier: Send + Sync {
@@ -50,7 +54,18 @@ fn notify_ready(text: &str) {
     });
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn notify_ready(_text: &str) {
+    if let Err(err) = notify_rust::Notification::new()
+        .summary("Eco")
+        .body("Transcripción lista")
+        .show()
+    {
+        tracing::warn!(error = %err, "no se pudo mostrar la notificación");
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn notify_ready(text: &str) {
     tracing::debug!(
         chars = text.chars().count(),
