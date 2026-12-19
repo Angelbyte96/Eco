@@ -66,6 +66,48 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  windows-package:
+    name: Windows package (eco.zip)
+    # Pushes to main and manual runs only, so pull requests stay fast; run the
+    # workflow by hand on a branch to get a zip for testing it.
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Point bindgen at LLVM
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build release
+        run: cargo build --release --locked -p eco
+
+      # eco-gui.exe opens the window without a console; eco.exe is the CLI.
+      - name: Assemble zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist\eco | Out-Null
+          Copy-Item target\release\eco.exe, target\release\eco-gui.exe dist\eco
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE dist\eco
+          Compress-Archive -Path dist\eco -DestinationPath dist\eco-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eco-windows-x86_64
+          path: dist/eco-windows-x86_64.zip
+          retention-days: 30
+
   windows:
     name: Windows (clippy, test)
     runs-on: windows-2025
