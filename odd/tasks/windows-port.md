@@ -48,6 +48,8 @@ The user has no access to the laptop in this session (L9); everything below wait
 10. Open eco-gui.exe again from Start while Eco runs hidden: the existing window appears (S10).
 11. Ajustes → «Iniciar con Windows» on, sign out/in: Eco starts hidden in the tray; off removes it (S11).
 12. Benchmark (S1, later): CPU transcription time for a ~10 s dictation with large-v3-turbo, to decide on a Vulkan feature.
+13. Known limit (L16): with Eco open, connect with a script to `\\.\pipe\eco-<hash>` (see `serve.log`), send `eco-ipc/1 status` and never read; then `eco.exe toggle-dictado` must still answer within ~5 s. Record what happens.
+14. Stale-path notice (R3-003): turn «Iniciar con Windows» on, then check Ajustes shows no «apunta a otra carpeta» notice for the same folder (path case or short-path spelling must not trigger it).
 
 ## Log
 
