@@ -106,11 +106,12 @@ jobs:
       - name: Install Vulkan SDK
         shell: pwsh
         run: |
-          $version = "1.4.370.0"
+          # Newer SDKs (1.4.370) reject the set_rows shaders of the pinned whisper.cpp.
+          $version = "1.4.341.1"
           $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
           curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
-          if ((Get-FileHash $installer).Hash -ne "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102") { throw "Vulkan SDK checksum mismatch" }
+          if ((Get-FileHash $installer).Hash -ne "bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe") { throw "Vulkan SDK checksum mismatch" }
           Start-Process -Wait $installer -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install"
           if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw "glslc.exe not found" }
           "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Append
