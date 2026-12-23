@@ -82,6 +82,9 @@ jobs:
       # whisper.cpp unoptimized (minutes per dictation). whisper-rs-sys forwards these.
       CMAKE_C_FLAGS_RELEASE: "/MD /O2 /Ob2 /DNDEBUG"
       CMAKE_CXX_FLAGS_RELEASE: "/MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8"
+      # whisper.cpp builds its Vulkan shader generator as a nested project whose
+      # paths exceed MAX_PATH under the default target directory.
+      CARGO_TARGET_DIR: 'D:\t'
     steps:
       - uses: actions/checkout@v4
 
@@ -97,19 +100,31 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           # rust-cache does not hash GGML_*: change this key when GGML_NATIVE changes.
-          key: release-avx2
+          key: release-avx2-vulkan
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: |
+          $version = "1.4.370.0"
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed" }
+          if ((Get-FileHash $installer).Hash -ne "05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102") { throw "Vulkan SDK checksum mismatch" }
+          Start-Process -Wait $installer -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install"
+          if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw "glslc.exe not found" }
+          "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Build release
-        run: cargo build --release --locked -p eco
+        run: cargo build --release --locked -p eco --features vulkan
 
       - name: Check that whisper.cpp is portable and optimized
         shell: pwsh
         run: |
-          $caches = @(Get-ChildItem target\release\build -Recurse -Filter CMakeCache.txt | Where-Object FullName -Like "*whisper-rs-sys*")
+          $caches = @(Get-ChildItem D:\t\release\build -Recurse -Filter CMakeCache.txt | Where-Object FullName -Like "*whisper-rs-sys*\out\build\CMakeCache.txt")
           if ($caches.Count -eq 0) { throw "whisper.cpp CMakeCache.txt not found" }
           foreach ($cache in $caches) {
-            foreach ($flag in "GGML_NATIVE:BOOL=OFF", "GGML_AVX2:BOOL=ON", "GGML_AVX512:BOOL=OFF", "^CMAKE_C_FLAGS_RELEASE:\w+=.*/O2", "^CMAKE_CXX_FLAGS_RELEASE:\w+=.*/O2") {
+            foreach ($flag in "GGML_NATIVE:BOOL=OFF", "GGML_VULKAN:\w+=ON", "GGML_AVX2:BOOL=ON", "GGML_AVX512:BOOL=OFF", "^CMAKE_C_FLAGS_RELEASE:\w+=.*/O2", "^CMAKE_CXX_FLAGS_RELEASE:\w+=.*/O2") {
               if (-not (Select-String -Path $cache -Pattern $flag -Quiet)) { throw "$cache lacks $flag" }
             }
           }
@@ -119,7 +134,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist\eco | Out-Null
-          Copy-Item target\release\eco.exe, target\release\eco-gui.exe dist\eco
+          Copy-Item D:\t\release\eco.exe, D:\t\release\eco-gui.exe dist\eco
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE dist\eco
           Compress-Archive -Path dist\eco -DestinationPath dist\eco-windows-x86_64.zip
 

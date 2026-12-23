@@ -45,6 +45,9 @@ enum Command {
     Transcribe {
         /// Archivo WAV a transcribir.
         wav: PathBuf,
+        /// Usa la CPU aunque esta compilación tenga GPU.
+        #[arg(long)]
+        cpu: bool,
     },
     /// Administra los modelos de transcripción.
     Models {
@@ -89,7 +92,7 @@ fn main() -> Result<()> {
         Command::Ui => ui::run(),
         Command::Record { out, device } => record(out, device),
         Command::Devices => devices(),
-        Command::Transcribe { wav } => transcribe(&wav),
+        Command::Transcribe { wav, cpu } => transcribe(&wav, cpu),
         Command::Models { action } => match action {
             ModelsAction::Download => models_download(),
             ModelsAction::Status => models_status(),
@@ -151,11 +154,15 @@ fn models_download() -> Result<()> {
     Ok(())
 }
 
-fn transcribe(wav: &Path) -> Result<()> {
+fn transcribe(wav: &Path, cpu: bool) -> Result<()> {
     let dir = models_dir()?;
     let whisper = models::model_path(&dir, &WHISPER_LARGE_V3_TURBO);
     let vad = models::model_path(&dir, &SILERO_VAD);
-    let backend = Backend::preferred();
+    let backend = if cpu {
+        Backend::Cpu
+    } else {
+        Backend::preferred()
+    };
 
     eprintln!("Cargando modelo ({backend:?})…");
     let mut transcriber = Transcriber::load(&whisper, &vad, backend)?;

@@ -24,6 +24,8 @@ path = "src/bin/eco-gui.rs"
 default = []
 # Run Whisper on an NVIDIA GPU (needs the CUDA toolkit to build).
 cuda = ["eco-transcribe/cuda"]
+# Run Whisper on any Vulkan GPU (needs the Vulkan SDK to build).
+vulkan = ["eco-transcribe/vulkan"]
 
 [dependencies]
 eco-core.workspace = true

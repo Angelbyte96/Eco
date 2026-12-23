@@ -76,18 +76,21 @@ impl CancelToken {
     }
 }
 
+/// Whether this build can run Whisper on a GPU.
+pub const GPU_BUILT: bool = cfg!(any(feature = "cuda", feature = "vulkan"));
+
 /// Hardware the model runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     Cpu,
-    /// Only available when built with the `cuda` feature.
+    /// Only available when built with the `cuda` or `vulkan` feature.
     Gpu,
 }
 
 impl Backend {
-    /// GPU when compiled with CUDA support, CPU otherwise.
+    /// GPU when compiled with GPU support, CPU otherwise.
     pub fn preferred() -> Self {
-        if cfg!(feature = "cuda") {
+        if GPU_BUILT {
             Self::Gpu
         } else {
             Self::Cpu

@@ -11,6 +11,8 @@ rust-version.workspace = true
 default = []
 # Offload Whisper to an NVIDIA GPU (requires the CUDA toolkit at build time).
 cuda = ["whisper-rs/cuda"]
+# Offload Whisper to any Vulkan GPU, integrated ones included (requires the Vulkan SDK at build time).
+vulkan = ["whisper-rs/vulkan"]
 
 [dependencies]
 eco-dsp.workspace = true

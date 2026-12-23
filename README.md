@@ -284,6 +284,7 @@ otra vez para actualizar la ruta.
 eco models download              # Whisper large-v3-turbo (~1,6 GB) + Silero VAD, con checksum SHA-256
 eco models status                # qué modelos están instalados
 eco transcribe dictado.wav       # imprime el texto en español por stdout (siempre en español)
+eco transcribe --cpu dictado.wav # lo mismo, en CPU aunque la compilación tenga GPU
 ```
 
 La descarga se escribe primero en un archivo `.part` y solo se renombra si el tamaño y el SHA-256
