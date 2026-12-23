@@ -450,7 +450,8 @@ cargo build --release -p eco
 ```
 
 Los ejecutables quedan en `target\release\` (`eco.exe` y `eco-gui.exe`). Así whisper.cpp se optimiza
-para la CPU de esa máquina; si vas a llevar el ejecutable a otra, compilá con `$env:GGML_NATIVE = "OFF"`.
+para la CPU de esa máquina; si vas a llevar el ejecutable a otra, corré `cargo clean --release -p whisper-rs-sys`
+(Cargo no detecta el cambio de esta variable) y compilá con `$env:GGML_NATIVE = "OFF"`.
 
 ## Datos
 
