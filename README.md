@@ -435,6 +435,8 @@ descargá los modelos con `eco.exe models download` (unos 1,6 GB). No hay
 instalador: para que arranque con Windows, usá el interruptor **Iniciar con Windows** de Ajustes. Como el ejecutable no está firmado, SmartScreen puede avisar al abrirlo la primera vez
 («Más información» → «Ejecutar de todas formas»).
 
+El zip necesita una CPU con **AVX2** (Intel desde 2013, AMD desde 2015, salvo algunos modelos básicos).
+
 ### Compilar en Windows
 
 Hace falta Rust (rustup), **Visual Studio Build Tools** con «Desarrollo para el escritorio con C++»,
@@ -447,7 +449,8 @@ $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 cargo build --release -p eco
 ```
 
-Los ejecutables quedan en `target\release\` (`eco.exe` y `eco-gui.exe`).
+Los ejecutables quedan en `target\release\` (`eco.exe` y `eco-gui.exe`). Así whisper.cpp se optimiza
+para la CPU de esa máquina; si vas a llevar el ejecutable a otra, compilá con `$env:GGML_NATIVE = "OFF"`.
 
 ## Datos
 

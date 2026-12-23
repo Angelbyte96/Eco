@@ -73,6 +73,11 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 90
+    env:
+      # By default whisper.cpp targets the CPU of the build machine. The runners have
+      # AVX-512, so that eco.exe dies with an illegal instruction on CPUs without it.
+      # OFF makes ggml use its portable x86_64 baseline: AVX2, FMA, F16C and BMI2.
+      GGML_NATIVE: "OFF"
     steps:
       - uses: actions/checkout@v4
 
@@ -87,11 +92,23 @@ jobs:
       - name: Cache cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          key: release
+          # rust-cache does not hash GGML_*: change this key when GGML_NATIVE changes.
+          key: release-avx2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release
         run: cargo build --release --locked -p eco
+
+      - name: Check that whisper.cpp targets portable x86_64
+        shell: pwsh
+        run: |
+          $caches = @(Get-ChildItem target\release\build\whisper-rs-sys-*\out\build\CMakeCache.txt)
+          if ($caches.Count -eq 0) { throw "whisper.cpp CMakeCache.txt not found" }
+          foreach ($cache in $caches) {
+            foreach ($flag in "GGML_NATIVE:BOOL=OFF", "GGML_AVX2:BOOL=ON", "GGML_AVX512:BOOL=OFF") {
+              if (-not (Select-String -Path $cache -SimpleMatch $flag -Quiet)) { throw "$cache lacks $flag" }
+            }
+          }
 
       # eco-gui.exe opens the window without a console; eco.exe is the CLI.
       - name: Assemble zip
