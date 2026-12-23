@@ -90,11 +90,7 @@ pub enum Backend {
 impl Backend {
     /// GPU when compiled with GPU support, CPU otherwise.
     pub fn preferred() -> Self {
-        if GPU_BUILT {
-            Self::Gpu
-        } else {
-            Self::Cpu
-        }
+        if GPU_BUILT { Self::Gpu } else { Self::Cpu }
     }
 }
 
