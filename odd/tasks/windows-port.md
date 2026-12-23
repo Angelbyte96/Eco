@@ -36,7 +36,7 @@ Branch `feat/windows-port` from main 674093b. Linux behavior must stay unchanged
 
 The user has no access to the laptop in this session (L9); everything below waits for it.
 
-1. Download `eco-windows-x86_64.zip` from the latest CI run (job «Windows package (eco.zip)»; as of 50042f6: https://github.com/Angelbyte96/Eco/actions/runs/50532770675, artifact kept 30 days), unzip to `%LOCALAPPDATA%\Programs\Eco`, run `eco.exe models download`.
+1. Download `eco-windows-x86_64.zip` from the latest CI run (job «Windows package (eco.zip)»; as of 1ddd22f: https://github.com/Angelbyte96/Eco/actions/runs/51453994354, artifact kept 30 days), unzip to `%LOCALAPPDATA%\Programs\Eco`, run `eco.exe models download`.
 2. Open `eco-gui.exe` by double click: the window opens with no console window; SmartScreen warning is expected once.
 3. Notification-area icon: gray at rest; right click shows Grabar, Ver transcripción, Copiar, Historial, Ajustes, Salir; left click opens the window.
 4. Hotkey Ctrl+Alt+Espacio starts recording (icon red), again stops it (animation, then green check ~3 s, then gray); text appears in Historial.
