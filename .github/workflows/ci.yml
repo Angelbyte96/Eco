@@ -102,7 +102,7 @@ jobs:
       - name: Check that whisper.cpp targets portable x86_64
         shell: pwsh
         run: |
-          $caches = @(Get-ChildItem target\release\build\whisper-rs-sys-*\out\build\CMakeCache.txt)
+          $caches = @(Get-ChildItem target\release\build -Recurse -Filter CMakeCache.txt | Where-Object FullName -Like "*whisper-rs-sys*")
           if ($caches.Count -eq 0) { throw "whisper.cpp CMakeCache.txt not found" }
           foreach ($cache in $caches) {
             foreach ($flag in "GGML_NATIVE:BOOL=OFF", "GGML_AVX2:BOOL=ON", "GGML_AVX512:BOOL=OFF") {
