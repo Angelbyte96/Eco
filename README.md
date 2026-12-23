@@ -447,6 +447,7 @@ winget install Rustlang.Rustup Kitware.CMake LLVM.LLVM
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 # Sin estos flags whisper.cpp se compila sin optimizar y transcribe muy lento.
+# Si ya habías compilado sin ellos, corré antes: cargo clean --release -p whisper-rs-sys
 $env:CMAKE_C_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG"
 $env:CMAKE_CXX_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8"
 cargo build --release -p eco
