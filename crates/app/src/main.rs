@@ -11,7 +11,7 @@ use eco_core::AppPaths;
 use eco_transcribe::models::{
     self, DownloadProgress, REQUIRED_MODELS, SILERO_VAD, WHISPER_LARGE_V3_TURBO,
 };
-use eco_transcribe::{Backend, CancelToken, Progress, Transcriber, audio};
+use eco_transcribe::{Backend, CancelToken, Progress, TranscribeError, Transcriber, audio};
 use tracing_subscriber::EnvFilter;
 
 use eco_app::{desktop, serve, toggle, ui};
@@ -154,6 +154,21 @@ fn models_download() -> Result<()> {
     Ok(())
 }
 
+/// Loads on `backend`; when the GPU cannot start, says so and uses the CPU, like
+/// the window does. A missing model fails the same way on both, so it is not retried.
+fn load_or_use_cpu<T>(
+    backend: Backend,
+    mut load: impl FnMut(Backend) -> Result<T, TranscribeError>,
+) -> Result<T, TranscribeError> {
+    match load(backend) {
+        Err(err) if backend == Backend::Gpu && !matches!(err, TranscribeError::ModelMissing(_)) => {
+            eprintln!("⚠ No se pudo iniciar la GPU; se usa la CPU. ({err})");
+            load(Backend::Cpu)
+        }
+        result => result,
+    }
+}
+
 fn transcribe(wav: &Path, cpu: bool) -> Result<()> {
     let dir = models_dir()?;
     let whisper = models::model_path(&dir, &WHISPER_LARGE_V3_TURBO);
@@ -165,7 +180,9 @@ fn transcribe(wav: &Path, cpu: bool) -> Result<()> {
     };
 
     eprintln!("Cargando modelo ({backend:?})…");
-    let mut transcriber = Transcriber::load(&whisper, &vad, backend)?;
+    let mut transcriber = load_or_use_cpu(backend, |backend| {
+        Transcriber::load(&whisper, &vad, backend)
+    })?;
     let samples = audio::load_for_whisper(wav)?;
 
     let cancel = CancelToken::default();
@@ -269,4 +286,38 @@ fn record(out: Option<PathBuf>, device: Option<String>) -> Result<()> {
         eprintln!("⚠ La grabación se interrumpió: {err}. Lo grabado hasta ese punto se conservó.");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failing_gpu(backend: Backend) -> Result<Backend, TranscribeError> {
+        match backend {
+            Backend::Gpu => Err(TranscribeError::ModelLoad("sin GPU".into())),
+            Backend::Cpu => Ok(Backend::Cpu),
+        }
+    }
+
+    #[test]
+    fn a_gpu_that_cannot_start_falls_back_to_the_cpu() {
+        let loaded = load_or_use_cpu(Backend::Gpu, failing_gpu);
+        assert!(matches!(loaded, Ok(Backend::Cpu)));
+    }
+
+    #[test]
+    fn a_missing_model_or_a_cpu_failure_is_not_retried() {
+        let mut calls = 0;
+        let missing: Result<(), _> = load_or_use_cpu(Backend::Gpu, |_| {
+            calls += 1;
+            Err(TranscribeError::ModelMissing("modelo.bin".into()))
+        });
+        assert!(matches!(missing, Err(TranscribeError::ModelMissing(_))));
+        let cpu: Result<(), _> = load_or_use_cpu(Backend::Cpu, |_| {
+            calls += 1;
+            Err(TranscribeError::ModelLoad("corrupto".into()))
+        });
+        assert!(matches!(cpu, Err(TranscribeError::ModelLoad(_))));
+        assert_eq!(calls, 2);
+    }
 }
