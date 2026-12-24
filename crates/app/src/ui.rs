@@ -73,7 +73,7 @@ pub fn run() -> Result<()> {
         events: event_rx,
         commands: commands.clone(),
         // S20: the Aceleración row only exists in GPU builds.
-        cuda: eco_transcribe::GPU_BUILT,
+        gpu: eco_transcribe::GPU_BUILT,
         ui_commands,
         tray: tray.clone(),
     });

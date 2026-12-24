@@ -48,8 +48,8 @@ const TITLE_BAR_BUTTON_SIZE: f32 = 30.;
 pub struct UiChannels {
     pub events: Receiver<DriverEvent>,
     pub commands: Sender<DriverCommand>,
-    /// Whether this build has CUDA support; decides if "Aceleración" is shown.
-    pub cuda: bool,
+    /// Whether this build can use the GPU; decides if "Aceleración" is shown.
+    pub gpu: bool,
     /// Commands the tray sends to the main thread (S3/S4).
     pub ui_commands: Receiver<UiCommand>,
     /// The top-bar indicator, when the desktop has one (`None` keeps the
@@ -61,7 +61,7 @@ pub struct UiChannels {
 struct ViewChannels {
     events: Receiver<DriverEvent>,
     commands: Sender<DriverCommand>,
-    cuda: bool,
+    gpu: bool,
     tray: Option<TrayHandle>,
 }
 
@@ -150,7 +150,7 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
     let UiChannels {
         events,
         commands,
-        cuda,
+        gpu,
         ui_commands,
         tray,
     } = channels;
@@ -170,7 +170,7 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
                     ViewChannels {
                         events,
                         commands: commands.clone(),
-                        cuda,
+                        gpu,
                         tray: tray.clone(),
                     },
                     cx,
@@ -315,7 +315,7 @@ struct DictationView {
     /// Rediseño S9: the history entry open in the «Ver» modal.
     history_modal: Option<i64>,
     commands: Sender<DriverCommand>,
-    cuda: bool,
+    gpu: bool,
     clipboard: Arc<dyn Clipboard>,
     notifier: Arc<dyn Notifier>,
     /// History entry being edited in the panel; edits are saved back (S12).
@@ -381,7 +381,7 @@ impl DictationView {
             modal_editor,
             history_modal: None,
             commands: channels.commands,
-            cuda: channels.cuda,
+            gpu: channels.gpu,
             clipboard: clipboard(),
             notifier: notifier(),
             history_id: None,
@@ -1692,7 +1692,7 @@ impl DictationView {
             .flex_wrap()
             .justify_center()
             .gap(px(6.));
-        for chip in settings_chips(&self.state.settings, self.cuda) {
+        for chip in settings_chips(&self.state.settings, self.gpu) {
             chips = chips.child(
                 div()
                     .px(px(10.))
@@ -2061,7 +2061,7 @@ impl DictationView {
     fn settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = settings_view(
             &self.state.settings,
-            self.cuda,
+            self.gpu,
             // S2: only Windows has a shortcut for Eco to register itself.
             cfg!(windows),
             // S11: only Windows starts Eco from the registry's Run key.

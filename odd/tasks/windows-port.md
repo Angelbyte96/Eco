@@ -15,6 +15,7 @@ Branch `feat/windows-port` from main 674093b. Linux behavior must stay unchanged
 - S8. On Windows, auto-copy to the clipboard and notifications work.
 - S9. README documents building, the CI artifact and the hotkey on Windows.
 - S10. Second launch: «Mostrar la ventana existente (Recomendado)» — «Agrega un comando `show` al protocolo IPC. El segundo arranque le pide a la instancia que muestre su ventana y se cierra. En Linux funcionaría igual desde el lanzador.»
+- S12. Vulkan: «me parece bien que solo la versión de Windows sea la que se quede con el Vulcans en el paquete»; Ubuntu packages stay without it.
 - S11. Start with Windows: «Sí, interruptor en Ajustes (Recomendado)» — «Agrega o quita una entrada en HKCU\...\Run que apunta a eco-gui.exe, arrancando oculto en la bandeja. Solo en Windows.»
 
 ## Tasks
@@ -30,6 +31,8 @@ Branch `feat/windows-port` from main 674093b. Linux behavior must stay unchanged
 - [ ] T10 (S10) IPC `show` request; a second `eco`/`eco-gui` launch asks the running instance to show its window and exits 0. Route: worker A. Commit: see `feat: a second launch shows the running window`. Local: eco-ipc 6+7, eco 60, workspace green; Windows clippy eco-ipc.
 - [ ] T11 (S11) «Iniciar con Windows» switch in Ajustes (HKCU Run entry → eco-gui.exe), Windows only. Route: worker B. Commit: 611ab4b (winreg+lock), c14a664. Local: eco-ui 144, Windows clippy eco-ui.
 - [x] T12 (S6, S11, S4) Harden after review advisories (L12): Windows IPC without helper threads (non-blocking read/write with a deadline, so silent/slow peers neither leak threads/handles nor block writes; transient accept errors do not kill the accept loop); autostart can be turned off when eco-gui.exe is missing and shows a stale Run entry; eco-gui logs startup failures somewhere visible. Route: worker. Commit: 832d57e, a5b79cd. Local: workspace green, Windows clippy ipc+ui; Windows runtime of PIPE_NOWAIT reads proven only by CI.
+- [x] T13 (S12, S1) Vulkan backend in the Windows package (branch feat/vulkan): SDK 1.4.341.1 pinned, explicit error when no Vulkan GPU exists. Route: inline. Commit: 7682845..HEAD.
+- [ ] T14 Remove the duplicated window buttons on Windows. User (2026-12-23): «observo que la ventana de windows tiene los botones de minimizar, maximizar y cerrar, es decir están duplicados por eco y por windows, pero eso lo podemos corregir después». See `window_options` and `TitleBarButton` in crates/ui/src/app.rs.
 - [ ] T8 (S1, S3) User manual test on the laptop; then Vulkan benchmark (later). Route: user. Commit: —
 
 ## Manual tests on the laptop (T8, next session)
@@ -56,6 +59,7 @@ The user has no access to the laptop in this session (L9); everything below wait
 - L1. User (2026-12-19): «Actualmente me encuentro vía remota en mi celular, podemos comenzar lo del port de Eco para Windows?»
 - L2. User answers (2026-12-19): S1-S4 options chosen as quoted above.
 - L3. Explore map: gpui_platform 0.3.0 selects gpui_platform_windows automatically by target; workspace lint `unsafe_code = "forbid"` → prefer safe crates (named pipes, tray, hotkey); history `make_private` already no-op off Unix; ipc API is in `crates/ipc/src/unix.rs`.
+- L22. Vulkan benchmark (CI 51460720457, Radeon iGPU, large-v3-turbo, same exe and text): 3 s audio 6.5 s vs 24.5 s CPU; 22 s audio 8.0-8.5 s vs 28.9 s; 55 s audio 8.1-8.3 s vs 26.6 s. From the window: 18.9 s audio in 12.1 s.
 - L21. Zip of 1ddd22f (CI 51453994354) on the laptop, plugged-in state not recorded: the same recordings take 18.9 s and 19.7 s (CPU, large-v3-turbo; about 8x faster than L20). Whisper encodes a 30 s window, so short dictations cost about the same. Decision on Vulkan or a smaller model pending. Use this zip, not the earlier ones, for the rest of T8.
 - L20. Zip of a90bc36 (CI 51451464308) transcribes both laptop recordings without crashing, but takes 147 s and 172 s for 4.5 s and 3.3 s of audio. Cause: the cmake crate 0.1.58 overrides CMAKE_<LANG>_FLAGS_RELEASE on MSVC without /O2. Fix: explicit Release flags in the package job (whisper-rs-sys forwards CMAKE_*), checked in CMakeCache; same variables in the README build steps.
 - L19. Laptop test (2026-12-23, Ryzen 7 5700U): user: «cuando inicio el dictado con el atajo o desde le mismo programa, al finalizarlo y transcribirse en lugar de darme el texto se cierra completamente el programa.» Cause: exception c000001d at an EVEX (AVX-512) instruction; the CI runner built whisper.cpp with GGML_NATIVE=ON. Fix: GGML_NATIVE=OFF (AVX2) in the package job plus a CMakeCache check.

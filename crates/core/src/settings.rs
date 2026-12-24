@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Where Whisper runs (S20). Only meaningful in builds with the `cuda` feature.
+/// Where Whisper runs (S20). Only meaningful in builds with the `cuda` or `vulkan` feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Acceleration {
@@ -16,7 +16,7 @@ pub enum Acceleration {
     Automatic,
     /// Always CPU.
     Cpu,
-    /// GPU only; a build without CUDA reports the problem instead of running on CPU.
+    /// GPU only; a build without GPU support reports the problem instead of running on CPU.
     Gpu,
 }
 
@@ -170,15 +170,15 @@ pub enum BackendChoice {
     Gpu,
 }
 
-/// Decides the backend order for a setting. `cuda_built` is a parameter so the
+/// Decides the backend order for a setting. `gpu_built` is a parameter so the
 /// decision can be tested without changing `cfg!` flags (S20).
-pub fn plan_backends(acceleration: Acceleration, cuda_built: bool) -> BackendPlan {
-    if !cuda_built {
+pub fn plan_backends(acceleration: Acceleration, gpu_built: bool) -> BackendPlan {
+    if !gpu_built {
         return match acceleration {
             Acceleration::Gpu => BackendPlan {
                 order: vec![BackendChoice::Cpu],
                 fallback_notice: Some(
-                    "Esta compilación no incluye CUDA; se usa la CPU. Compilá con «--features cuda» para usar la GPU."
+                    "Esta compilación no puede usar la GPU; se usa la CPU. Compilá con «--features cuda» (NVIDIA) o «--features vulkan»."
                         .into(),
                 ),
             },
@@ -587,14 +587,14 @@ mod tests {
     }
 
     #[test]
-    fn gpu_without_cuda_build_is_explained_and_uses_cpu() {
+    fn gpu_without_gpu_build_is_explained_and_uses_cpu() {
         let plan = plan_backends(Acceleration::Gpu, false);
         assert_eq!(plan.order, vec![BackendChoice::Cpu]);
-        assert!(
-            plan.fallback_notice
-                .as_deref()
-                .unwrap_or_default()
-                .contains("CUDA")
+        assert_eq!(
+            plan.fallback_notice.as_deref(),
+            Some(
+                "Esta compilación no puede usar la GPU; se usa la CPU. Compilá con «--features cuda» (NVIDIA) o «--features vulkan»."
+            )
         );
         assert_eq!(
             plan_backends(Acceleration::Automatic, false).order,

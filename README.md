@@ -90,13 +90,17 @@ cargo build -p eco --no-default-features
 
 ### GPU (opcional)
 
-La compilación normal usa CPU. Con una GPU NVIDIA:
+La compilación normal usa CPU. Hay dos formas de usar la GPU:
+
+- **`cuda`**: GPU NVIDIA (necesita `nvidia-cuda-toolkit`).
+- **`vulkan`**: cualquier GPU con Vulkan, incluidas las integradas (necesita el SDK de Vulkan). Es la
+  que trae el zip de Windows; en Ubuntu no se probó.
 
 ```bash
 cargo build --release -p eco --features cuda
 ```
 
-En esa compilación la ventana muestra **Ajustes → Aceleración**:
+En esas compilaciones la ventana muestra **Ajustes → Aceleración**:
 
 - **Automática** (por defecto): intenta la GPU y, si no puede inicializarla, sigue en CPU mostrando
   el aviso «No se pudo iniciar la GPU; se usa la CPU.».
@@ -104,7 +108,7 @@ En esa compilación la ventana muestra **Ajustes → Aceleración**:
 - **GPU**: solo GPU; si el modelo o el driver fallan, el error se muestra en español.
 
 Cambiar la aceleración descarga el modelo de memoria y lo vuelve a cargar en segundo plano, sin
-bloquear la ventana. Sin la feature `cuda` la fila no aparece y el modelo corre en CPU.
+bloquear la ventana. Sin `cuda` ni `vulkan` la fila no aparece y el modelo corre en CPU.
 
 ## Uso (ventana)
 
@@ -127,7 +131,7 @@ pueden elegir en reposo o con el texto listo, y al empezar a grabar la ventana v
 
 La pestaña **Dictar** muestra una tarjeta con el estado, un botón redondo grande para grabar, el
 cronómetro, el medidor (o la barra de progreso) y los ajustes en uso, cada uno con su nombre
-(«Idioma: Español», «Aceleración: GPU» en compilaciones con `cuda` y «Copia automática» si está
+(«Idioma: Español», «Aceleración: GPU» en compilaciones con GPU y «Copia automática» si está
 activada):
 
 - **Listo**: el botón dice **Grabar** (también arranca con el atajo o `eco toggle-dictado`).
@@ -169,8 +173,8 @@ activada):
   transcripción, una fecha ilegible no se borra por antigüedad (sí con «Todo»), y un fallo se
   registra con `tracing` y, en las acciones manuales, muestra un aviso en español sin detener Eco.
   Después de borrar, la lista y «Audios: N» se actualizan.
-- **Ajustes**: tres tarjetas, **Dictado**, **Almacenamiento** y **Rendimiento** (esta última solo con
-  `cuda`), con las opciones como botones segmentados. «Copiar automáticamente al terminar» es un
+- **Ajustes**: tres tarjetas, **Dictado**, **Almacenamiento** y **Rendimiento** (esta última solo en
+  compilaciones con GPU), con las opciones como botones segmentados. «Copiar automáticamente al terminar» es un
   interruptor (apagado por defecto). **Micrófono** es una **lista desplegable**: el campo cerrado
   muestra el dispositivo en uso («Predeterminado del sistema», el nombre elegido o «(no disponible)»
   si ya no está conectado) y al hacer clic se abre la lista de entradas (se filtran las salidas y
@@ -178,7 +182,7 @@ activada):
   clic en el propio campo también la cierra (alterna abrir y cerrar), y un clic fuera la cierra.
   Las demás filas siguen segmentadas: «Idioma: Español / Inglés /
   Automático» (por defecto, Español), «Conservar audios: 1 día / 7 días / 30 días / Nunca» (por
-  defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con `cuda`,
+  defecto, «1 día»), «Borrar audios ahora» con el espacio que ocupan, y, en compilaciones con GPU,
   «Aceleración: Automática / CPU / GPU». Si el micrófono elegido está desconectado, la tarjeta avisa
   que se usará el del sistema.
 - **Idioma**: forzar un idioma hace que Whisper escriba (o traduzca) todo en ese idioma. Para un
@@ -400,12 +404,16 @@ Probalo a mano, en orden:
 6. Abrí **Ajustes**, activá «Copiar automáticamente al terminar», abrí la lista desplegable de
    **Micrófono**, elegí otro dispositivo (la lista se cierra y el campo muestra el elegido) y repetí
    un dictado corto: el texto queda copiado sin pulsar nada.
-7. En una compilación con `cuda`, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
+7. En una compilación con GPU, cambiá **Aceleración** a CPU/GPU y comprobá que el modelo se recarga
    en segundo plano sin congelar la ventana.
 
 ## Windows
 
-Eco también corre en Windows 10/11 (x86_64), en CPU. Lo que cambia respecto de Linux:
+Eco también corre en Windows 10/11 (x86_64). Lo que cambia respecto de Linux:
+
+- **GPU con Vulkan**: el zip transcribe en la GPU, también en las integradas, y si no encuentra una
+  compatible sigue en CPU con un aviso (ver [GPU](#gpu-opcional)). En una Radeon integrada (Ryzen 7
+  5700U) un dictado de 22 s tarda unos 8 s, contra 29 s en CPU.
 
 - **Atajo global**: Eco registra su propio atajo, **Ctrl+Alt+Espacio** por defecto, y se cambia en
   **Ajustes**. No hace falta configurar nada en el sistema.
@@ -436,7 +444,7 @@ descargá los modelos con `eco.exe models download` (unos 1,6 GB). No hay
 instalador: para que arranque con Windows, usá el interruptor **Iniciar con Windows** de Ajustes. Como el ejecutable no está firmado, SmartScreen puede avisar al abrirlo la primera vez
 («Más información» → «Ejecutar de todas formas»).
 
-El zip necesita una CPU con **AVX2** (Intel desde 2013, AMD desde 2015, salvo algunos modelos básicos).
+El zip necesita `vulkan-1.dll`, que instala el driver de la GPU, y una CPU con **AVX2** (Intel desde 2013, AMD desde 2015, salvo algunos modelos básicos).
 
 ### Compilar en Windows
 
@@ -454,7 +462,15 @@ $env:CMAKE_CXX_FLAGS_RELEASE = "/MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8"
 cargo build --release -p eco
 ```
 
-Los ejecutables quedan en `target\release\` (`eco.exe` y `eco-gui.exe`). Así whisper.cpp se optimiza
+Para usar la GPU, instalá el [SDK de Vulkan](https://vulkan.lunarg.com/sdk/home) **1.4.341.1** (con el
+1.4.370 whisper.cpp no compila), usá una carpeta de compilación con ruta corta y agregá la feature:
+
+```powershell
+$env:CARGO_TARGET_DIR = "C:\t"
+cargo build --release -p eco --features vulkan
+```
+
+Los ejecutables quedan en `target\release\` (o en `C:\t\release\`) (`eco.exe` y `eco-gui.exe`). Así whisper.cpp se optimiza
 para la CPU de esa máquina; si vas a llevar el ejecutable a otra, corré `cargo clean --release -p whisper-rs-sys`
 (Cargo no detecta el cambio de esta variable) y compilá con `$env:GGML_NATIVE = "OFF"`.
 
@@ -490,8 +506,7 @@ control es un *named pipe* en lugar del socket.
 - **No aparece el icono en la barra superior**: habilitá la extensión **ubuntu-appindicators**
   (AppIndicator) de GNOME Shell (`gnome-extensions enable ubuntu-appindicators@ubuntu.com`) y volvé
   a abrir Eco. Sin ella Eco abre la ventana al arrancar, para que no quede invisible.
-- **No aparece la GPU en Ajustes**: compilaste sin `--features cuda` (o falta `nvidia-cuda-toolkit`);
-  el binario normal es solo CPU.
+- **No aparece la GPU en Ajustes**: compilaste sin `--features cuda` ni `--features vulkan`; el binario normal es solo CPU.
 
 ## Licencia
 

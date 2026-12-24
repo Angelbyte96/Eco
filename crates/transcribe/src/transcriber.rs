@@ -115,6 +115,9 @@ impl Transcriber {
             }
         }
         crate::install_logging();
+        if backend == Backend::Gpu {
+            check_gpu()?;
+        }
         let n_threads = default_threads();
         let path = whisper_model
             .to_str()
@@ -280,6 +283,28 @@ fn overall_percent(index: usize, percent: i32, chunks: usize) -> u8 {
 
 fn samples_to_duration(samples: usize) -> Duration {
     Duration::from_secs_f64(samples as f64 / f64::from(WHISPER_SAMPLE_RATE))
+}
+
+/// whisper.cpp silently runs on the CPU when Vulkan finds no GPU, so that is an
+/// error here: the caller falls back with a notice or reports it.
+#[cfg(feature = "vulkan")]
+fn check_gpu() -> Result<(), TranscribeError> {
+    let gpus: Vec<String> = whisper_rs::vulkan::list_devices()
+        .into_iter()
+        .map(|gpu| gpu.name)
+        .collect();
+    if gpus.is_empty() {
+        return Err(TranscribeError::ModelLoad(
+            "no se encontró una GPU compatible con Vulkan".into(),
+        ));
+    }
+    tracing::info!(?gpus, "GPU con Vulkan");
+    Ok(())
+}
+
+#[cfg(not(feature = "vulkan"))]
+fn check_gpu() -> Result<(), TranscribeError> {
+    Ok(())
 }
 
 fn default_threads() -> i32 {

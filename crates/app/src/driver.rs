@@ -1140,7 +1140,7 @@ impl Driver {
         let spawned = thread::Builder::new()
             .name("eco-model".into())
             .spawn(move || {
-                // A GPU-only request in a build without CUDA never runs a GPU
+                // A GPU-only request in a build without GPU support never runs a GPU
                 // attempt, but the user still needs to see why (S20/S14).
                 if !plan.has_fallback()
                     && let Some(notice) = &plan.fallback_notice
