@@ -204,8 +204,15 @@ pub fn plan_backends(acceleration: Acceleration, cuda_built: bool) -> BackendPla
     }
 }
 
+/// S2: the global shortcut Eco registers on Windows when the user never chose
+/// another one, «Ctrl+Alt+Espacio», in the canonical form stored in the file.
+///
+/// It lives here and not with the window so `settings.json` keeps one owner for
+/// the value the user reads and edits by hand.
+pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
+
 /// Persisted settings. Every field has a default so old files keep working.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// S11: copy the transcript as soon as it is ready. Off by default.
@@ -220,6 +227,30 @@ pub struct Settings {
     pub audio_retention: AudioRetention,
     /// How long history entries are kept (S5). Nothing is deleted by default.
     pub history_retention: HistoryRetention,
+    /// S2: global shortcut registered by Eco on Windows, e.g. `"ctrl+alt+space"`
+    /// for «Ctrl+Alt+Espacio». An unreadable value falls back to the default when
+    /// it is registered, so a hand-edited file never stops Eco.
+    pub hotkey: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            auto_copy: false,
+            microphone: None,
+            acceleration: Acceleration::default(),
+            language: Language::default(),
+            audio_retention: AudioRetention::default(),
+            history_retention: HistoryRetention::default(),
+            hotkey: default_hotkey(),
+        }
+    }
+}
+
+/// Serde default of [`Settings::hotkey`], so a file written before S2 keeps
+/// opening and registering the same shortcut as a fresh install.
+fn default_hotkey() -> String {
+    DEFAULT_HOTKEY.to_string()
 }
 
 /// Result of reading the settings file.
@@ -324,6 +355,38 @@ mod tests {
         assert!(!settings.auto_copy);
         assert_eq!(settings.microphone, None);
         assert_eq!(settings.acceleration, Acceleration::Automatic);
+    }
+
+    #[test]
+    fn hotkey_defaults_to_ctrl_alt_space() {
+        assert_eq!(DEFAULT_HOTKEY, "ctrl+alt+space");
+        assert_eq!(Settings::default().hotkey, DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn hotkey_round_trips_and_old_files_keep_the_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        let settings = Settings {
+            hotkey: "ctrl+shift+space".into(),
+            ..Settings::default()
+        };
+        settings.save(&path).expect("guardar ajustes");
+        let json = std::fs::read_to_string(&path).expect("leer json");
+        assert!(json.contains("\"hotkey\": \"ctrl+shift+space\""));
+        assert_eq!(Settings::load(&path).settings.hotkey, "ctrl+shift+space");
+
+        std::fs::write(&path, "{\"auto_copy\": true}").expect("escribir ajustes viejos");
+        assert_eq!(Settings::load(&path).settings.hotkey, DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn an_empty_settings_file_keeps_the_hotkey_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = temp_file(dir.path());
+        std::fs::create_dir_all(path.parent().expect("padre")).expect("crear dir");
+        std::fs::write(&path, "{}").expect("escribir ajustes vacíos");
+        assert_eq!(Settings::load(&path).settings.hotkey, DEFAULT_HOTKEY);
     }
 
     #[test]

@@ -27,8 +27,8 @@ pub use mode::Mode;
 pub use paths::AppPaths;
 pub use session::{DictationState, Effect, Input, Notice, Session};
 pub use settings::{
-    Acceleration, AudioRetention, BackendChoice, BackendPlan, HistoryRetention, Language,
-    LoadedSettings, Settings, SettingsError, plan_backends,
+    Acceleration, AudioRetention, BackendChoice, BackendPlan, DEFAULT_HOTKEY, HistoryRetention,
+    Language, LoadedSettings, Settings, SettingsError, plan_backends,
 };
 
 /// Application identifier used for data directories, the IPC socket and logs.

@@ -41,8 +41,11 @@ impl AppPaths {
         // The socket lives directly in the runtime dir (`$XDG_RUNTIME_DIR/eco.sock`),
         // not in a per-app subdirectory, so clients and the instance agree on one path.
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        // The local (non-roaming) data dir: on Windows `%LOCALAPPDATA%\eco\data`,
+        // so gigabytes of models and recordings never sync with a roaming
+        // profile; on Linux it is the same `~/.local/share/eco` as `data_dir`.
         Ok(Self::from_roots(
-            dirs.data_dir(),
+            dirs.data_local_dir(),
             dirs.config_dir(),
             runtime.as_deref(),
         ))

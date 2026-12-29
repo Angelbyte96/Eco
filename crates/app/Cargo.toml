@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "eco"
 path = "src/main.rs"
 
+# The window without a console (Windows GUI subsystem); same as `eco` alone.
+[[bin]]
+name = "eco-gui"
+path = "src/bin/eco-gui.rs"
+
 [features]
 default = []
 # Run Whisper on an NVIDIA GPU (needs the CUDA toolkit to build).

@@ -65,3 +65,101 @@ jobs:
       # marked #[ignore] and do not run here.
       - name: Test
         run: cargo test --workspace --locked
+
+  windows-package:
+    name: Windows package (eco.zip)
+    # Pushes to main and manual runs only, so pull requests stay fast; run the
+    # workflow by hand on a branch to get a zip for testing it.
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      # By default whisper.cpp targets the CPU of the build machine. The runners have
+      # AVX-512, so that eco.exe dies with an illegal instruction on CPUs without it.
+      # OFF makes ggml use its portable x86_64 baseline: AVX2, FMA, F16C and BMI2.
+      GGML_NATIVE: "OFF"
+      # The cmake crate replaces the MSVC Release flags and drops /O2, which leaves
+      # whisper.cpp unoptimized (minutes per dictation). whisper-rs-sys forwards these.
+      CMAKE_C_FLAGS_RELEASE: "/MD /O2 /Ob2 /DNDEBUG"
+      CMAKE_CXX_FLAGS_RELEASE: "/MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Point bindgen at LLVM
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          # rust-cache does not hash GGML_*: change this key when GGML_NATIVE changes.
+          key: release-avx2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build release
+        run: cargo build --release --locked -p eco
+
+      - name: Check that whisper.cpp is portable and optimized
+        shell: pwsh
+        run: |
+          $caches = @(Get-ChildItem target\release\build -Recurse -Filter CMakeCache.txt | Where-Object FullName -Like "*whisper-rs-sys*")
+          if ($caches.Count -eq 0) { throw "whisper.cpp CMakeCache.txt not found" }
+          foreach ($cache in $caches) {
+            foreach ($flag in "GGML_NATIVE:BOOL=OFF", "GGML_AVX2:BOOL=ON", "GGML_AVX512:BOOL=OFF", "^CMAKE_C_FLAGS_RELEASE:\w+=.*/O2", "^CMAKE_CXX_FLAGS_RELEASE:\w+=.*/O2") {
+              if (-not (Select-String -Path $cache -Pattern $flag -Quiet)) { throw "$cache lacks $flag" }
+            }
+          }
+
+      # eco-gui.exe opens the window without a console; eco.exe is the CLI.
+      - name: Assemble zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist\eco | Out-Null
+          Copy-Item target\release\eco.exe, target\release\eco-gui.exe dist\eco
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE dist\eco
+          Compress-Archive -Path dist\eco -DestinationPath dist\eco-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eco-windows-x86_64
+          path: dist/eco-windows-x86_64.zip
+          retention-days: 30
+
+  windows:
+    name: Windows (clippy, test)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image ships MSVC, CMake and LLVM; whisper-rs finds libclang through
+      # LIBCLANG_PATH. Formatting is checked once, in the Ubuntu job.
+      - name: Point bindgen at LLVM
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          cmake --version
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Runs every test binary even if one fails, so one run shows every Windows failure.
+      # A hung test (e.g. an IPC deadlock) fails the step instead of the 90-minute job limit.
+      - name: Test
+        timeout-minutes: 20
+        run: cargo test --workspace --locked --no-fail-fast

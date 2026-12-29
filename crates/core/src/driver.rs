@@ -115,6 +115,10 @@ pub enum DriverCommand {
     SetRetention(AudioRetention),
     /// S5: change how long history entries are kept before automatic cleanup.
     SetHistoryRetention(HistoryRetention),
+    /// S2: change the global shortcut Eco registers on Windows, e.g.
+    /// `"ctrl+alt+space"` for «Ctrl+Alt+Espacio». On Linux the shortcut is a
+    /// desktop keybinding and the value is only stored.
+    SetHotkey(String),
     /// S4: delete history entries older than N days, or every entry.
     DeleteHistory(HistoryCleanup),
     /// S6: delete every deletable audio now, regardless of age.

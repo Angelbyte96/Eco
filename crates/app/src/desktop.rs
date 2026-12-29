@@ -99,6 +99,9 @@ pub fn install(data_home: &Path, exec: &Path) -> Result<Installed> {
 
 /// `eco install-desktop`.
 pub fn run() -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        anyhow::bail!("«eco install-desktop» solo existe en Linux (escritorios XDG)");
+    }
     let exec =
         std::env::current_exe().context("no se pudo determinar la ruta del ejecutable eco")?;
     let home = std::env::var_os("HOME");
@@ -113,7 +116,9 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+// XDG paths are Unix paths ("/datos/ana" is not absolute on Windows), and
+// `run` refuses off Linux, so these tests only run on Unix.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
