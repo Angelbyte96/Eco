@@ -1482,8 +1482,8 @@ impl DictationView {
             .border_color(palette::line())
             .map(|bar| {
                 if NATIVE_CAPTION {
-                    // The system drags, double-click maximizes and shows its
-                    // window menu here, as on any title bar.
+                    // The system drags and double-click maximizes here, as on
+                    // any title bar.
                     return bar.window_control_area(WindowControlArea::Drag);
                 }
                 // S8/L14: anywhere outside the buttons drags the window. The move
@@ -1638,6 +1638,9 @@ impl DictationView {
                     // Rediseño S9 (review R4-001): closing the window keeps the
                     // edit of an open «Ver» modal.
                     this.close_history_modal(cx);
+                    // The view outlives the window: without this the ✕ stays
+                    // lit when it opens again.
+                    this.hovered_control = None;
                     window.remove_window();
                 }),
             ),
