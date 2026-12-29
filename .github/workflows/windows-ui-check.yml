@@ -1,0 +1,81 @@
+# Look at Eco on a real Windows desktop without a Windows PC: build it, drive it with
+# the mouse and the keyboard (scripts/windows-ui-check/), let it listen to a sample
+# through a virtual microphone and keep screenshots.
+# Only by hand: Actions tab -> "Windows UI check" -> Run workflow, on any branch.
+# Then open the run -> Artifacts -> windows-ui-check, and LOOK at the screenshots: a
+# green run only says that what the scripts check worked, not that it looks right.
+# The runner has no GPU, so this build has no Vulkan and says nothing about speed.
+name: Windows UI check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The same whisper.cpp flags as the package in ci.yml, which explains them.
+  GGML_NATIVE: "OFF"
+  CMAKE_C_FLAGS_RELEASE: "/MD /O2 /Ob2 /DNDEBUG"
+  CMAKE_CXX_FLAGS_RELEASE: "/MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8"
+
+jobs:
+  windows-ui-check:
+    name: Drive Eco
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # A change that only touches the scripts reuses the program of an earlier run.
+      - name: Restore the program
+        id: program
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/release/eco.exe
+            target/release/eco-gui.exe
+          key: windows-ui-check-${{ hashFiles('.github/workflows/windows-ui-check.yml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'assets/**', 'crates/**') }}
+
+      - name: Build release
+        if: steps.program.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+          rustup toolchain install
+          cargo build --release --locked -p eco
+
+      # Right after the build, so a failed check does not lose it.
+      - name: Save the program
+        if: steps.program.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/release/eco.exe
+            target/release/eco-gui.exe
+          key: ${{ steps.program.outputs.cache-primary-key }}
+
+      - name: Install a virtual microphone
+        shell: pwsh
+        run: scripts\windows-ui-check\setup-microphone.ps1
+
+      - name: Window buttons
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-ui-check\window-buttons.ps1
+
+      - name: Dictate, use the tray icon and change the settings
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-ui-check\drive.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-ui-check
+          path: C:\t\out
+          retention-days: 14
