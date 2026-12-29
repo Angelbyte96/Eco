@@ -115,6 +115,7 @@ if [[ $session == wayland ]]; then
     mark_log
     check 'the tray menu opens Ajustes' tray_menu Ajustes
     check 'Ajustes is shown' wait_log 'la bandeja abrió los ajustes'
+    sleep 1
     shot d4-settings
     check 'the tray menu has Salir' tray_menu Salir
     check 'Salir ends Eco' wait_for 10 eco_ended
