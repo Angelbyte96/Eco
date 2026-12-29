@@ -1,0 +1,81 @@
+# Look at Eco on two Linux desktops, X11 and Wayland, without touching a PC: build it,
+# drive it with the mouse (scripts/linux-ui-check/), let it listen to a sample through a
+# virtual microphone and keep screenshots.
+# Only by hand: Actions tab -> "Linux UI check" -> Run workflow, on any branch.
+# Then open the run -> Artifacts -> linux-ui-check, and LOOK at the screenshots: a
+# green run only says that what the scripts check worked, not that it looks right.
+# The runner has no GPU, so this says nothing about speed, and its Wayland desktop is
+# Sway: GNOME's own top bar is not covered.
+name: Linux UI check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The program is kept for later runs, which may get a machine with another CPU.
+  GGML_NATIVE: "OFF"
+
+jobs:
+  linux-ui-check:
+    name: Drive Eco
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The first two lines build Eco (as in ci.yml); the rest is the desktop: software
+      # Vulkan for the window, the two sessions, the sound server and the clipboards.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake clang libclang-dev libasound2-dev libpipewire-0.3-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libssl-dev \
+            mesa-vulkan-drivers fonts-dejavu-core adwaita-icon-theme \
+            xvfb xfwm4 sway swaybg xdotool x11-utils imagemagick xclip wl-clipboard \
+            dbus pipewire pipewire-bin wireplumber
+
+      # A change that only touches the scripts reuses the program of an earlier run.
+      - name: Restore the program
+        id: program
+        uses: actions/cache/restore@v4
+        with:
+          path: target/release/eco
+          key: linux-ui-check-${{ hashFiles('.github/workflows/linux-ui-check.yml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'assets/**', 'crates/**') }}
+
+      - name: Build release
+        if: steps.program.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p eco
+
+      # Right after the build, so a failed check does not lose it.
+      - name: Save the program
+        if: steps.program.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: target/release/eco
+          key: ${{ steps.program.outputs.cache-primary-key }}
+
+      # It also downloads the models from the window; the next session uses them.
+      - name: X11
+        if: ${{ !cancelled() }}
+        run: scripts/linux-ui-check/drive.sh x11
+
+      - name: Wayland
+        if: ${{ !cancelled() }}
+        run: scripts/linux-ui-check/drive.sh wayland
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-ui-check
+          path: /tmp/eco-ui-check/out
+          retention-days: 14
