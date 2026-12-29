@@ -1,0 +1,33 @@
+# Instaladores y pruebas de pantalla en CI
+
+Installers for Windows and Ubuntu, and CI jobs that drive Eco on a real screen, done one step per session.
+Each step is its own branch and PR. Base material: `../lumen-explorer` (`windows-ui-check.yml`, `x11-dnd.yml`, `scripts/`).
+
+## Specs
+
+- S1. Installers: «si preferiría que tengamos un instalador», a wizard that shows «una ventana con los... con información y tú vas dando siguiente, siguiente, siguiente» and «pide la carpeta donde se va a instalar». Accepted proposal: Inno Setup, per user, no administrator, folder page with a default, optional desktop shortcut, Start menu shortcut, uninstall from Configuración → Aplicaciones, update by opening the new installer. Autostart stays off by default. The installer does not download the models (the window offers it).
+- S2. Code signing (SignPath) is out of the plan: «si llega a tener gente o estrellas Es cuando me contemplaría solicitar el permiso para la firma, pero de momento no está en planes.»
+- S3. Screen checks in CI «para Windows y claro también para Linux, para Ubuntu y WLAN» (read as Wayland; the user did not correct it), like Lumen: «ahí tú mismo puedes hacer las pruebas, manejar el puntero, dar clics, ver animaciones, revisar animaciones más bien». Run by hand (`workflow_dispatch`), with screenshots as artifacts that must be looked at.
+- S4. Work in sections: «en esta sección no realizaremos todo, así que quiero que guardes el plan en Engram, en ODD, para que lo podamos ir realizando en secciones.»
+- S5. Duplicated window buttons on Windows (windows-port T14): «observo que la ventana de windows tiene los botones de minimizar, maximizar y cerrar, es decir están duplicados por eco y por windows». Linux stays unchanged.
+
+## Tasks
+
+- [ ] T1 (S5) Windows port and Vulkan on `main`: one set of window buttons on Windows, then PR and merge of `feat/windows-port` and `feat/vulkan` once CI passes. Route: inline. Commit: —
+- [ ] T2 (S3) `windows-ui-check` workflow: open Eco, move the pointer, click, use the hotkey, tray and settings, screenshots and animation frames. Find out whether a microphone can be simulated; otherwise transcribe `es-muestra.wav`. Route: inline. Commit: —
+- [ ] T3 (S3) `linux-ui-check` workflow: X11 (Xvfb) and Wayland (headless compositor); full dictation with a PipeWire virtual microphone playing `es-muestra.wav`. Route: inline. Commit: —
+- [ ] T4 (S1) Inno Setup installer built in CI; CI installs, opens, updates and uninstalls it. Handle a missing `vulkan-1.dll`. Route: inline. Commit: —
+- [ ] T5 (S1, S3) `.deb` for Ubuntu 24.04 with launcher and icon, built and tested in CI (start from Lumen's `build-deb.sh` / `test-deb.sh`). Route: inline. Commit: —
+- [ ] T6 (S1) Release workflow: a tag publishes the installer, the zip and the `.deb` on GitHub Releases. Then the user tries the installer on the laptop with Defender on (the CI cannot reproduce Defender's reaction). Route: inline. Commit: —
+
+## Known limits
+
+- CI machines have no microphone and no GPU: animations can be seen, not smoothness or Vulkan speed.
+- A new workflow only accepts `workflow_dispatch` once its file is on `main`; before that, use a `check/*` branch with a temporary push trigger.
+- The GNOME indicator needs the AppIndicator extension, so it may not be testable in CI.
+- Lumen on Defender: the self-installing exe was flagged (`Bearfoos.A!ml`); the plain exe was not.
+
+## Log
+
+- L1. User (2026-12-29): «De acuerdo, suena bastante bien. Sin embargo, sobre lo de SyncPad, como sabes, en Lumen ya lo intentamos, pero nos piden más renombre [...] de momento no está en planes. Y si, me gustaría que tuviéramos un continuous integration para Windows y claro también para Linux, para Ubuntu y WLAN. En Lumen tenemos algo parecido, tú lo realizaste [...] si no contamos con un continuous integration así, quiero que lo tengamos».
+- L2. User (2026-12-29): «Mira, me parece bien el plan, pero obviamente en esta sección no realizaremos todo, así que quiero que guardes el plan en Engram, en ODD, para que lo podamos ir realizando en secciones. Hazlo y de momento si arranca con el paso 1.» The proposal it answers included the merge to `main` when CI passes.
