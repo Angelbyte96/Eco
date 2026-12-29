@@ -76,10 +76,12 @@ start_desktop() {
 }
 # XFCE's window manager lets Eco draw its own frame, like GNOME and KDE. A manager
 # without _GTK_FRAME_EXTENTS (Openbox) adds its title bar on top of Eco's.
+# xprop also succeeds when nobody has set the property.
+wm_ready() { x xprop -root _NET_SUPPORTING_WM_CHECK | grep 'window id'; }
 start_x11() {
     background xfwm4 xfwm4 --compositor=off
     wm_pid=${pids[-1]}
-    wait_for 10 x xprop -root _NET_SUPPORTING_WM_CHECK || die "xfwm4 did not start"
+    wait_for 10 wm_ready || die "xfwm4 did not start"
     sleep 2
 }
 # Sway shows its screen in a window of Xvfb, so its mouse is a real one for Eco and the
@@ -102,6 +104,7 @@ CONF
     wait_for 15 compgen -G "$XDG_RUNTIME_DIR/wayland-*.lock" || { cat "$out/sway.log"; die "sway did not start"; }
     WAYLAND_DISPLAY=$(basename "$XDG_RUNTIME_DIR"/wayland-*.lock .lock)
     export WAYLAND_DISPLAY XDG_SESSION_TYPE=wayland
+    wait_for 10 compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock" || die "sway has no IPC socket"
     SWAYSOCK=$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock")
     export SWAYSOCK
     unset DISPLAY
@@ -139,7 +142,7 @@ for o in json.load(sys.stdin):
         print(o["id"]); sys.exit()
 sys.exit(1)' "$1"
 }
-play_sample() { pw-play --target eco_feed "$fixture.wav" & player=$!; }
+play_sample() { timeout 40 pw-play --target eco_feed "$fixture.wav" & player=$!; }
 
 # --- The screen ----------------------------------------------------------------------
 # DISPLAY is only for the tools: under Wayland Eco must not see it.
@@ -210,11 +213,16 @@ start_eco() {
 }
 eco_runs() { kill -0 "$eco_pid" 2>/dev/null; }
 eco_ended() { ! eco_runs; }
+# A crash also ends Eco, so its exit status counts.
+eco_ended_well() { wait_for 10 eco_ended && wait "$eco_pid"; }
+# A second Eco hands its request to the first one and ends; it must not stay.
+ask_eco() { timeout 20 "$eco" "$@" >>"$out/second.log" 2>&1; }
 # What Eco logs after mark_log is new; wait_log waits for a line of it.
 mark=0
 mark_log() { mark=$(wc -l <"$log"); }
 new_log() { tail -n +$((mark + 1)) "$log" | sed 's/\x1b\[[0-9;]*m//g'; }
-in_new_log() { new_log | grep -qE "$1"; }
+# Not `grep -q`: with pipefail, ending before the log does counts as a failure.
+in_new_log() { new_log | grep -E "$1" >/dev/null; }
 wait_log() { wait_for "${2:-10}" in_new_log "$1"; } # wait_log PATTERN [SECONDS]
 setting() { # setting NAME VALUE
     python3 -I -c '

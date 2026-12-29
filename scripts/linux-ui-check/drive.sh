@@ -15,8 +15,8 @@ start_desktop
 start_eco
 if [[ $session == wayland ]]; then
     check 'with a tray Eco starts without a window' no_window
-    "$eco" >"$out/second.log" 2>&1
-    check 'a second launch shows the window' wait_for 10 find_window
+    check 'a second launch ends by itself' ask_eco
+    check 'and shows the window' wait_for 10 find_window
 else
     check 'without a tray Eco opens its window' wait_for 10 find_window
     sleep 1
@@ -51,7 +51,7 @@ check 'the language changes back to Spanish' setting language '"spanish"'
 click 250 24
 set_copied before
 mark_log
-"$eco" toggle-dictado
+ask_eco toggle-dictado
 check 'toggle-dictado starts recording' wait_log 'Grabando'
 play_sample
 sleep 2
@@ -59,7 +59,7 @@ shot c1-recording
 frames c2-level 6 0.1
 wait "$player"
 sleep 1
-"$eco" toggle-dictado
+ask_eco toggle-dictado
 check 'toggle-dictado stops recording' wait_log 'grabación guardada'
 shot c3-transcribing
 frames c4-progress 5 0.6
@@ -118,8 +118,8 @@ if [[ $session == wayland ]]; then
     sleep 1
     shot d4-settings
     check 'the tray menu has Salir' tray_menu Salir
-    check 'Salir ends Eco' wait_for 10 eco_ended
+    check 'Salir ends Eco without errors' eco_ended_well
 else
-    check 'without a tray, close ends Eco' wait_for 10 eco_ended
+    check 'without a tray, close ends Eco without errors' eco_ended_well
 fi
 finish

@@ -67,10 +67,12 @@ jobs:
       # It also downloads the models from the window; the next session uses them.
       - name: X11
         if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: scripts/linux-ui-check/drive.sh x11
 
       - name: Wayland
         if: ${{ !cancelled() }}
+        timeout-minutes: 15
         run: scripts/linux-ui-check/drive.sh wayland
 
       - uses: actions/upload-artifact@v4
