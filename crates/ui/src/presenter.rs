@@ -427,8 +427,8 @@ pub fn meter_bars(history: &[f32]) -> Vec<f32> {
 
 /// Computes the settings panel.
 ///
-/// `cuda` is a parameter, not a `cfg!`: tests check that "Aceleración" only
-/// appears in builds with CUDA support (S20).
+/// `gpu` is a parameter, not a `cfg!`: tests check that "Aceleración" only
+/// appears in builds with GPU support (S20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsView {
     pub rows: Vec<SettingsRow>,
@@ -441,8 +441,8 @@ pub struct SettingsView {
 
 /// Computes the settings panel.
 ///
-/// `cuda` and `hotkeys` are parameters, not `cfg!`s: tests check that
-/// «Aceleración» only appears in builds with CUDA support (S20) and that «Atajo
+/// `gpu` and `hotkeys` are parameters, not `cfg!`s: tests check that
+/// «Aceleración» only appears in builds with GPU support (S20) and that «Atajo
 /// global» only appears where Eco registers the shortcut itself (S2; on Linux
 /// the desktop keybinding runs `eco toggle-dictado`). `autostart` is a parameter
 /// for the same reason: «Iniciar con Windows» only exists where Eco can write
@@ -451,7 +451,7 @@ pub struct SettingsView {
 /// the driver is still measuring them.
 pub fn settings_view(
     settings: &Settings,
-    cuda: bool,
+    gpu: bool,
     hotkeys: bool,
     autostart: Autostart,
     devices: &[MicrophoneInfo],
@@ -585,7 +585,7 @@ pub fn settings_view(
         enabled: true,
     });
 
-    if cuda {
+    if gpu {
         rows.push(SettingsRow {
             group: SettingsGroup::Performance,
             label: "Aceleración".into(),
@@ -689,12 +689,12 @@ pub fn settings_view(
 
 /// S3: short chips under the record button naming the settings in use.
 ///
-/// The acceleration only appears in CUDA builds, where it can be chosen.
-pub fn settings_chips(settings: &Settings, cuda: bool) -> Vec<String> {
+/// The acceleration only appears in GPU builds, where it can be chosen.
+pub fn settings_chips(settings: &Settings, gpu: bool) -> Vec<String> {
     // Rediseño S16: each chip names its setting, so «Automático» alone never
     // leaves the user guessing what it refers to.
     let mut chips = vec![format!("Idioma: {}", settings.language.label())];
-    if cuda {
+    if gpu {
         chips.push(format!("Aceleración: {}", settings.acceleration.label()));
     }
     if settings.auto_copy {
@@ -1187,7 +1187,7 @@ mod tests {
 
     #[test]
     fn settings_chips_show_the_settings_in_use() {
-        // S3/S16: each chip names its setting; aceleración only with CUDA,
+        // S3/S16: each chip names its setting; aceleración only with GPU support,
         // «Copia automática» when on.
         let mut settings = Settings::default();
         assert_eq!(settings_chips(&settings, false), vec!["Idioma: Español"]);
@@ -1216,7 +1216,7 @@ mod tests {
 
     #[test]
     fn settings_rows_are_grouped_as_dictado_almacenamiento_and_rendimiento() {
-        // S5: three cards, in this order; «Rendimiento» only with CUDA.
+        // S5: three cards, in this order; «Rendimiento» only with GPU support.
         let view = settings_view(
             &Settings::default(),
             true,
@@ -1407,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_show_acceleration_only_when_built_with_cuda() {
+    fn settings_show_acceleration_only_when_built_with_gpu() {
         let settings = Settings::default();
         let without = settings_view(&settings, false, false, Autostart::Unsupported, &[], None);
         assert!(!without.rows.iter().any(|row| row.label == "Aceleración"));
@@ -1462,10 +1462,10 @@ mod tests {
 
     #[test]
     fn settings_offer_the_language_with_spanish_selected() {
-        for cuda in [false, true] {
+        for gpu in [false, true] {
             let view = settings_view(
                 &Settings::default(),
-                cuda,
+                gpu,
                 false,
                 Autostart::Unsupported,
                 &[],
@@ -1975,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn chips_never_name_the_acceleration_without_cuda() {
+    fn chips_never_name_the_acceleration_without_gpu() {
         // Rediseño S3.
         let settings = Settings {
             acceleration: Acceleration::Gpu,

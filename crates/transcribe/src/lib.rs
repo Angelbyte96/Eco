@@ -15,7 +15,7 @@ use std::sync::Once;
 pub use models::{
     DownloadProgress, ModelError, ModelSpec, REQUIRED_MODELS, SILERO_VAD, WHISPER_LARGE_V3_TURBO,
 };
-pub use transcriber::{Backend, CancelToken, Progress, Transcriber, Transcript};
+pub use transcriber::{Backend, CancelToken, GPU_BUILT, Progress, Transcriber, Transcript};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TranscribeError {

@@ -11,6 +11,8 @@ rust-version.workspace = true
 default = []
 # Offload Whisper to an NVIDIA GPU (requires the CUDA toolkit at build time).
 cuda = ["whisper-rs/cuda"]
+# Offload Whisper to any Vulkan GPU, integrated ones included (requires the Vulkan SDK at build time).
+vulkan = ["whisper-rs/vulkan", "dep:vulkano"]
 
 [dependencies]
 eco-dsp.workspace = true
@@ -22,6 +24,8 @@ hound.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# Safe look for a Vulkan driver before whisper.cpp, which aborts without one.
+vulkano = { version = "0.35.2", default-features = false, optional = true }
 
 [lints]
 workspace = true

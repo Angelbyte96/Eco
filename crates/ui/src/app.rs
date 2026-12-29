@@ -15,9 +15,9 @@ use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AsyncApp, Bounds, BoxShadow, Context, Div, Entity,
     FocusHandle, Focusable, FontWeight, Image, ImageFormat, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Rgba, Task, Window, WindowBounds, WindowHandle,
-    WindowOptions, WrappedLine, canvas, div, fill, img, linear_color_stop, linear_gradient, point,
-    px, relative, rgb, rgba, size, svg,
+    MouseDownEvent, MouseUpEvent, Pixels, Rgba, Task, Window, WindowBounds, WindowControlArea,
+    WindowHandle, WindowOptions, WrappedLine, canvas, div, fill, img, linear_color_stop,
+    linear_gradient, point, px, relative, rgb, rgba, size, svg,
 };
 
 use tracing::{error, info, warn};
@@ -48,8 +48,8 @@ const TITLE_BAR_BUTTON_SIZE: f32 = 30.;
 pub struct UiChannels {
     pub events: Receiver<DriverEvent>,
     pub commands: Sender<DriverCommand>,
-    /// Whether this build has CUDA support; decides if "Aceleración" is shown.
-    pub cuda: bool,
+    /// Whether this build can use the GPU; decides if "Aceleración" is shown.
+    pub gpu: bool,
     /// Commands the tray sends to the main thread (S3/S4).
     pub ui_commands: Receiver<UiCommand>,
     /// The top-bar indicator, when the desktop has one (`None` keeps the
@@ -61,7 +61,7 @@ pub struct UiChannels {
 struct ViewChannels {
     events: Receiver<DriverEvent>,
     commands: Sender<DriverCommand>,
-    cuda: bool,
+    gpu: bool,
     tray: Option<TrayHandle>,
 }
 
@@ -150,7 +150,7 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
     let UiChannels {
         events,
         commands,
-        cuda,
+        gpu,
         ui_commands,
         tray,
     } = channels;
@@ -170,7 +170,7 @@ pub fn run(channels: UiChannels) -> anyhow::Result<()> {
                     ViewChannels {
                         events,
                         commands: commands.clone(),
-                        cuda,
+                        gpu,
                         tray: tray.clone(),
                     },
                     cx,
@@ -218,14 +218,26 @@ fn quit_mode(has_indicator: bool) -> gpui::QuitMode {
     }
 }
 
+/// Whether the system moves, maximizes and restores the window from the areas
+/// Eco marks in its own top bar. On Windows GPUI only does it that way:
+/// `start_window_move` does nothing there and `zoom_window` never restores.
+const NATIVE_CAPTION: bool = cfg!(windows);
+
+/// The title, and on Windows no system title bar: it would repeat the buttons
+/// of Eco's own top bar.
+fn titlebar_options(native_caption: bool) -> gpui::TitlebarOptions {
+    gpui::TitlebarOptions {
+        title: Some("Eco — Dictado".into()),
+        appears_transparent: native_caption,
+        ..Default::default()
+    }
+}
+
 /// Options of the dictation window: size, title and the Wayland `app_id` (S6).
 fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(gpui::TitlebarOptions {
-            title: Some("Eco — Dictado".into()),
-            ..Default::default()
-        }),
+        titlebar: Some(titlebar_options(NATIVE_CAPTION)),
         // S8: GNOME Wayland draws no title bar for GPUI windows, so Eco asks for
         // client-side decorations everywhere and draws its own close button.
         window_decorations: Some(gpui::WindowDecorations::Client),
@@ -315,7 +327,7 @@ struct DictationView {
     /// Rediseño S9: the history entry open in the «Ver» modal.
     history_modal: Option<i64>,
     commands: Sender<DriverCommand>,
-    cuda: bool,
+    gpu: bool,
     clipboard: Arc<dyn Clipboard>,
     notifier: Arc<dyn Notifier>,
     /// History entry being edited in the panel; edits are saved back (S12).
@@ -381,7 +393,7 @@ impl DictationView {
             modal_editor,
             history_modal: None,
             commands: channels.commands,
-            cuda: channels.cuda,
+            gpu: channels.gpu,
             clipboard: clipboard(),
             notifier: notifier(),
             history_id: None,
@@ -1236,6 +1248,15 @@ impl TitleBarButton {
         }
     }
 
+    /// What the button is for the system, where [`NATIVE_CAPTION`] holds.
+    fn area(self) -> WindowControlArea {
+        match self {
+            Self::Minimize => WindowControlArea::Min,
+            Self::Maximize => WindowControlArea::Max,
+            Self::Close => WindowControlArea::Close,
+        }
+    }
+
     /// S12: the shape drawn inside the button («Restaurar» while maximized).
     fn icon(self, maximized: bool) -> TitleBarIcon {
         match self {
@@ -1459,21 +1480,28 @@ impl DictationView {
             .bg(rgba(0x080b0e59))
             .border_b_1()
             .border_color(palette::line())
-            // S8/L14: anywhere outside the buttons drags the window. The move
-            // needs the press serial, so it starts inside the mouse-down event.
-            .on_mouse_down(MouseButton::Left, |event, window, _cx| {
-                match title_bar_press(event.click_count) {
-                    TitleBarPress::Move => window.start_window_move(),
-                    TitleBarPress::ToggleMaximize => {
-                        // Same as the maximize button, glyph refresh included.
-                        window.zoom_window();
-                        window.refresh();
-                    }
+            .map(|bar| {
+                if NATIVE_CAPTION {
+                    // The system drags and double-click maximizes here, as on
+                    // any title bar.
+                    return bar.window_control_area(WindowControlArea::Drag);
                 }
-            })
-            // Extra: the compositor's own window menu on a right click.
-            .on_mouse_down(MouseButton::Right, |event, window, _cx| {
-                window.show_window_menu(event.position);
+                // S8/L14: anywhere outside the buttons drags the window. The move
+                // needs the press serial, so it starts inside the mouse-down event.
+                bar.on_mouse_down(MouseButton::Left, |event, window, _cx| {
+                    match title_bar_press(event.click_count) {
+                        TitleBarPress::Move => window.start_window_move(),
+                        TitleBarPress::ToggleMaximize => {
+                            // Same as the maximize button, glyph refresh included.
+                            window.zoom_window();
+                            window.refresh();
+                        }
+                    }
+                })
+                // Extra: the compositor's own window menu on a right click.
+                .on_mouse_down(MouseButton::Right, |event, window, _cx| {
+                    window.show_window_menu(event.position);
+                })
             })
             .child(brand)
             .child(tabs)
@@ -1510,6 +1538,8 @@ impl DictationView {
             .items_center()
             .rounded(px(9.))
             .border_b_2()
+            // Not part of the area that drags the window.
+            .when(NATIVE_CAPTION, |tab| tab.occlude())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(tab.label());
         if selected {
@@ -1570,7 +1600,10 @@ impl DictationView {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // `occlude` keeps the bar's drag area from covering the button.
+            .when(NATIVE_CAPTION, |element| {
+                element.occlude().window_control_area(button.area())
+            })
             .child(
                 svg()
                     .data(icon.as_bytes())
@@ -1581,6 +1614,11 @@ impl DictationView {
                         palette::muted()
                     }),
             );
+        if NATIVE_CAPTION && button == TitleBarButton::Maximize {
+            // The system maximizes and restores; a handled press would stop it.
+            return element;
+        }
+        let element = element.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         match button {
             TitleBarButton::Minimize => {
                 element.on_mouse_up(MouseButton::Left, |_, window, _| window.minimize_window())
@@ -1600,6 +1638,9 @@ impl DictationView {
                     // Rediseño S9 (review R4-001): closing the window keeps the
                     // edit of an open «Ver» modal.
                     this.close_history_modal(cx);
+                    // The view outlives the window: without this the ✕ stays
+                    // lit when it opens again.
+                    this.hovered_control = None;
                     window.remove_window();
                 }),
             ),
@@ -1692,7 +1733,7 @@ impl DictationView {
             .flex_wrap()
             .justify_center()
             .gap(px(6.));
-        for chip in settings_chips(&self.state.settings, self.cuda) {
+        for chip in settings_chips(&self.state.settings, self.gpu) {
             chips = chips.child(
                 div()
                     .px(px(10.))
@@ -2061,7 +2102,7 @@ impl DictationView {
     fn settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = settings_view(
             &self.state.settings,
-            self.cuda,
+            self.gpu,
             // S2: only Windows has a shortcut for Eco to register itself.
             cfg!(windows),
             // S11: only Windows starts Eco from the registry's Run key.
@@ -2780,6 +2821,31 @@ mod tests {
             options.window_decorations,
             Some(gpui::WindowDecorations::Client)
         ));
+    }
+
+    #[test]
+    fn the_system_title_bar_is_hidden_only_where_eco_uses_native_areas() {
+        // Windows draws its own title bar unless asked not to, which showed
+        // every window button twice. Linux keeps the options it had.
+        assert!(titlebar_options(true).appears_transparent);
+        assert!(!titlebar_options(false).appears_transparent);
+        assert_eq!(NATIVE_CAPTION, cfg!(windows));
+        let bounds = Bounds::new(gpui::point(px(0.), px(0.)), size(px(680.), px(760.)));
+        let titlebar = window_options(bounds).titlebar.unwrap_or_default();
+        assert_eq!(titlebar.appears_transparent, cfg!(windows));
+        assert_eq!(titlebar.title.as_deref(), Some("Eco — Dictado"));
+    }
+
+    #[test]
+    fn each_window_button_is_marked_for_the_system() {
+        assert_eq!(
+            TitleBarButton::ALL.map(TitleBarButton::area),
+            [
+                WindowControlArea::Min,
+                WindowControlArea::Max,
+                WindowControlArea::Close
+            ]
+        );
     }
 
     #[test]
