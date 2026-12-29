@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
 use winreg::RegKey;
-use winreg::enums::HKEY_CURRENT_USER;
+use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
 
 use super::{
     Autostart, GUI_EXECUTABLE, RUN_KEY, RunAction, VALUE_NAME, describe, gui_executable,
@@ -71,15 +71,15 @@ pub fn current() -> Autostart {
 /// deleted copy can always be taken out (R3-autostart-stale-run).
 pub fn set(enabled: bool) -> Result<(), String> {
     match run_action(enabled, gui_path().as_deref())? {
-        RunAction::Write(gui) => write(&gui),
-        RunAction::Remove => remove(),
+        RunAction::Write(gui) => write(RUN_KEY, &gui),
+        RunAction::Remove => remove(RUN_KEY),
     }
 }
 
-/// Writes Eco's Run value for `gui`.
-fn write(gui: &Path) -> Result<(), String> {
+/// Writes Eco's value for `gui` in `key` (the Run key, except in tests).
+fn write(key: &str, gui: &Path) -> Result<(), String> {
     let (run, _) = run_key()
-        .create_subkey(RUN_KEY)
+        .create_subkey(key)
         .map_err(|err| format!("no se pudo abrir la clave Run ({err})"))?;
     let command = run_command(gui);
     run.set_value(VALUE_NAME, &command)
@@ -88,11 +88,12 @@ fn write(gui: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes Eco's Run value, if it is there.
-fn remove() -> Result<(), String> {
+/// Removes Eco's value from `key`, if it is there.
+fn remove(key: &str) -> Result<(), String> {
     // Turning the switch off only removes Eco's own value: any other program's
     // entry in the Run key stays untouched.
-    let run = match run_key().open_subkey(RUN_KEY) {
+    // `open_subkey` only reads: deleting a value needs the right to write them.
+    let run = match run_key().open_subkey_with_flags(key, KEY_SET_VALUE) {
         Ok(run) => run,
         // No Run key at all means the value is already gone: the switch is off.
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
@@ -105,5 +106,34 @@ fn remove() -> Result<(), String> {
         }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("no se pudo quitar la entrada ({err})")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Turning the switch off takes out what turning it on wrote, and nothing
+    /// else. Uses a key of its own, never the user's Run key.
+    #[test]
+    fn the_value_is_removed_after_being_written() {
+        let key = format!("Software\\eco-test-autostart-{}", std::process::id());
+        assert_eq!(remove(&key), Ok(()), "sin clave no hay nada que quitar");
+
+        write(&key, Path::new("C:\\Eco\\eco-gui.exe")).expect("escribir el valor");
+        let run = run_key().open_subkey(&key).expect("abrir la clave");
+        let stored: String = run.get_value(VALUE_NAME).expect("leer el valor");
+        let (other, _) = run_key().create_subkey(&key).expect("abrir para escribir");
+        other.set_value("Otro", &"otro.exe").expect("valor ajeno");
+
+        let removed = remove(&key);
+        let left: Vec<String> = run.enum_values().flatten().map(|(name, _)| name).collect();
+        let again = remove(&key);
+        run_key().delete_subkey_all(&key).expect("borrar la clave");
+
+        assert_eq!(stored, "\"C:\\Eco\\eco-gui.exe\"");
+        assert_eq!(removed, Ok(()));
+        assert_eq!(left, ["Otro"]);
+        assert_eq!(again, Ok(()), "quitarlo dos veces no es un error");
     }
 }
