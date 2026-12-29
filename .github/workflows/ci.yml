@@ -130,13 +130,29 @@ jobs:
             }
           }
 
+      # Both programs need vulkan-1.dll to start at all. GPU drivers install it, but a
+      # PC without one would not even open Eco, so the zip carries LunarG's copy
+      # (1.4.341.0: 1.4.341.1 published no runtime). Without a driver Eco uses the CPU.
+      - name: Get the Vulkan loader
+        shell: pwsh
+        run: |
+          $name = "VulkanRT-X64-1.4.341.0-Components"
+          $zip = "$env:RUNNER_TEMP\vulkan-runtime.zip"
+          curl.exe -fsSL --retry 3 -o $zip "https://sdk.lunarg.com/sdk/download/1.4.341.0/windows/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan runtime download failed" }
+          if ((Get-FileHash $zip).Hash -ne "20571dcc8292b80a47d68bbbfa4094d87044041f50f4e2e1f326a01e3732b226") { throw "Vulkan runtime checksum mismatch" }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          New-Item -ItemType Directory -Path dist\eco | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\$name\x64\vulkan-1.dll", "$env:RUNNER_TEMP\$name\VulkanRT-License.txt" dist\eco
+
       # eco-gui.exe opens the window without a console; eco.exe is the CLI.
       - name: Assemble zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist\eco | Out-Null
           Copy-Item D:\t\release\eco.exe, D:\t\release\eco-gui.exe dist\eco
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE dist\eco
+          & dist\eco\eco.exe models status
+          if ($LASTEXITCODE -ne 0) { throw "eco.exe does not start" }
           Compress-Archive -Path dist\eco -DestinationPath dist\eco-windows-x86_64.zip
 
       - uses: actions/upload-artifact@v4

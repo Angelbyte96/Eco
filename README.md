@@ -444,7 +444,7 @@ descargá los modelos con `eco.exe models download` (unos 1,6 GB). No hay
 instalador: para que arranque con Windows, usá el interruptor **Iniciar con Windows** de Ajustes. Como el ejecutable no está firmado, SmartScreen puede avisar al abrirlo la primera vez
 («Más información» → «Ejecutar de todas formas»).
 
-El zip necesita `vulkan-1.dll`, que instala el driver de la GPU, y una CPU con **AVX2** (Intel desde 2013, AMD desde 2015, salvo algunos modelos básicos).
+El zip trae `vulkan-1.dll` (de LunarG, con su licencia), así que Eco abre también en una PC sin GPU compatible; dejalo en la misma carpeta que los `.exe`. Hace falta una CPU con **AVX2** (Intel desde 2013, AMD desde 2015, salvo algunos modelos básicos).
 
 ### Compilar en Windows
 

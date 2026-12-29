@@ -289,6 +289,10 @@ fn samples_to_duration(samples: usize) -> Duration {
 /// error here: the caller falls back with a notice or reports it.
 #[cfg(feature = "vulkan")]
 fn check_gpu() -> Result<(), TranscribeError> {
+    // Listing GPUs through whisper.cpp throws a C++ exception, which ends the
+    // process, when no driver answers. So ask in a way that can fail first.
+    check_vulkan_driver()
+        .map_err(|err| TranscribeError::ModelLoad(format!("no se pudo iniciar Vulkan: {err}")))?;
     let gpus: Vec<String> = whisper_rs::vulkan::list_devices()
         .into_iter()
         .map(|gpu| gpu.name)
@@ -299,6 +303,20 @@ fn check_gpu() -> Result<(), TranscribeError> {
         ));
     }
     tracing::info!(?gpus, "GPU con Vulkan");
+    Ok(())
+}
+
+/// The two steps that whisper.cpp does without a way back: Vulkan 1.2 or newer
+/// and an instance, which needs at least one working driver.
+#[cfg(feature = "vulkan")]
+fn check_vulkan_driver() -> Result<(), Box<dyn std::error::Error>> {
+    use vulkano::instance::{Instance, InstanceCreateInfo};
+
+    let library = vulkano::VulkanLibrary::new()?;
+    if library.api_version() < vulkano::Version::V1_2 {
+        return Err("hace falta Vulkan 1.2 o posterior".into());
+    }
+    Instance::new(library, InstanceCreateInfo::default()).map_err(vulkano::Validated::unwrap)?;
     Ok(())
 }
 
@@ -324,6 +342,29 @@ pub fn join_segments(parts: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Runs itself again with no Vulkan driver: whisper.cpp used to abort the
+    /// process there instead of letting the caller fall back to the CPU.
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn without_a_vulkan_driver_the_gpu_check_fails_instead_of_aborting() {
+        const CHILD: &str = "ECO_TEST_NO_VULKAN_DRIVER";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(matches!(
+                super::check_gpu(),
+                Err(super::TranscribeError::ModelLoad(_))
+            ));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("without_a_vulkan_driver")
+            .env(CHILD, "1")
+            .env("VK_DRIVER_FILES", "no-such-driver.json")
+            .env("VK_ICD_FILENAMES", "no-such-driver.json")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     use super::*;
 
     #[test]
