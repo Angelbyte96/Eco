@@ -82,11 +82,14 @@ function Wait-Log($pattern, [int]$seconds = 10) {
 # Starts Eco (with a tray icon it opens no window), then asks for its window like a
 # second launch does, always at the same place and size.
 function Start-Eco {
+  # One left by a script that failed would take the launch.
+  Get-Process eco-gui -ErrorAction Ignore | Stop-Process -Force -PassThru | Wait-Process
   $script:p = Start-Process $exe -PassThru; Start-Sleep 5
   if ($script:p.HasExited) { Get-Content $log, "$env:TEMP\eco-gui-error.log" -ErrorAction Ignore; throw "Eco exited: $($script:p.ExitCode)" }
   Start-Process $exe | Out-Null; Find-It
   [U.W]::SetWindowPos($script:h, 0, 20, 10, 700, $winHeight, 0x40) | Out-Null; Start-Sleep 1
 }
 $winHeight = 640
+function Save-Log { Copy-Item $log, $settings $out -ErrorAction Continue }
 # Ends the script: fails when a check failed.
 function Finish { if (!$script:p.HasExited) { Stop-Process $script:p; $script:p.WaitForExit() }; if ($script:bad) { throw "$script:bad checks failed" } }

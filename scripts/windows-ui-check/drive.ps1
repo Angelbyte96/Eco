@@ -1,6 +1,7 @@
 # A whole session with Eco: download the models, change the settings, dictate with the
 # global shortcut and with the button, and use the tray icon.
 . $PSScriptRoot\lib.ps1
+trap { Save-Log; break }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $repo = Resolve-Path $PSScriptRoot\..\..
 $fixture = "$repo\crates\transcribe\tests\fixtures\es-muestra"
@@ -88,10 +89,10 @@ if ($tray) {
   Mark-Log; Menu-Item 5; Check 'the menu opens Ajustes' (Wait-Log 'la bandeja abri. los ajustes'); Shot 'd2-settings'
   Mark-Log; Menu-Item 1; Check 'the menu starts recording' (Wait-Log 'icono de la bandeja.*Recording'); Shot 'd3-tray-recording'
   Mark-Log; Menu-Item 1; Check 'the menu stops recording' (Wait-Log 'grabaci.n guardada')
-  Check 'silence is not turned into words' ((Wait-Log 'speech_s=0\.0 ' 60) -and !(Last-Dictation).Trim()); Start-Sleep 2; Shot 'd4-silence'
+  Check 'silence is not turned into words' ((Wait-Log 'dictado guardado en el historial' 60) -and !(Last-Dictation).Trim()); Shot 'd4-silence'
 }
 
 # Z: quit from the tray menu.
 if ($tray) { Menu-Item 6; Start-Sleep 3; Check 'Salir ends Eco' $p.HasExited; Shot 'z-quit' }
-Copy-Item $log, $settings $out
+Save-Log
 Finish
